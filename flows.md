@@ -138,7 +138,8 @@ Invalidate the session row, clear the cookie, redirect to `/login`.
 
 ### Admin area (M1)
 
-**Entry:** `/admin` — admin-only. Non-admins get a 403 / redirect.
+**Entry:** `/admin` — admin-only. Logged-out visitors are redirected to `/login`; logged-in non-admins
+get a 403.
 
 **Features:**
 
@@ -155,7 +156,7 @@ Invalidate the session row, clear the cookie, redirect to `/login`.
 
 **Variants:**
 
-- **Permission:** non-admin access → 403 / redirect.
+- **Permission:** logged-in non-admin → 403; not logged in → redirect to `/login`.
 - **Error:** CSRF failure → reject.
 
 **Exit:** admin action done, back on the user list.
@@ -163,7 +164,8 @@ Invalidate the session row, clear the cookie, redirect to `/login`.
 **Notes:**
 
 - **Admin identity** is an `is_admin` column on `users` (`design.md` §4). `THREEBEERS_ADMIN_USER`
-  bootstraps the first admin by setting it; more admins can be promoted later.
+  bootstraps the first admin by setting it; additional admins are promoted through the admin area
+  (`POST /admin/users/{id}/promote`, `design.md` §5).
 - **Deleted accounts keep their check-ins, anonymized** — check-ins render under a "deleted user"
   placeholder with no profile link. History and drink stats survive. See [Privacy model](#privacy-model).
 
@@ -179,7 +181,7 @@ a drink page · the first-run CTA.
 **Happy path:**
 
 1. Open the check-in form. Fields:
-   - **Drink** (required) — searchable combobox.
+   - **Drink** (required) — searchable combobox with JS; a plain text input with JS disabled.
    - **Rating** (optional) — plain number field, `step=0.5`, empty = no rating. Range 0–5 in 0.5
      steps; **0 is the valid floor** (0 = "didn't like it"). Stored doubled as an integer 0–10
      (`design.md` §4). Shown as a **number** (e.g. "3.5") — no star widget, works with JS disabled.
@@ -188,10 +190,13 @@ a drink page · the first-run CTA.
    - **Photo** (optional) — multiple per check-in.
 2. Drink picker: type → search the **local catalog (FTS5)** first, then **(if online) the server**;
    merge results, **local wins on id**. Pick a drink, or choose **"Create this drink"** when nothing
-   matches.
+   matches. **No-JS:** the picker degrades to a plain text input; on submit the server resolves the
+   typed name to an existing drink, returning the form with an inline error if it doesn't match
+   uniquely.
 3. Set rating, add note/venue/photo.
 4. Submit.
-   - **Online** → `POST /api/checkins` (or the form); the check-in appears on the timeline.
+   - **Online** → `POST /checkins/new` (HTML form) or `POST /api/checkins` (PWA batch); the check-in
+     appears on the timeline.
    - **Offline** → queued in the outbox, "queued — will sync when connected" banner. Never silently
      drop.
 5. Return to the timeline with the new check-in at the top.
@@ -532,8 +537,8 @@ everywhere.
 1. **Attach** (check-in form): "add photo" control · multiple per check-in · accepts **JPEG/PNG/WebP
    + HEIC** · **≤10 MB** each.
 2. **Process** (server, on upload): HEIC → **JPEG transcode** (`pillow-heif`) · **EXIF stripped** ·
-   **~500px thumbnail** via Pillow · original + thumb stored on the volume · `photos` row inserted
-   with a client-generated id (`design.md` §4).
+   **~500px thumbnail** via Pillow · full-size image + thumb stored on the volume, original discarded ·
+   `photos` row inserted with a client-generated id (`design.md` §4).
 3. **Queue** (offline, M3): photo bytes held client-side (**IndexedDB**) alongside the queued
    check-in; on reconnect the check-in flushes first, then its photos upload by id
    (`POST /api/photos`). Never silently dropped.
@@ -545,8 +550,8 @@ everywhere.
 
 **Notes:**
 
-- The `photos` table has a single `path`, so we store **transcoded JPEG only** — the original HEIC is
-  discarded (keeping originals would be a schema addition).
+- The `photos` table keeps one full-size image (`path`) plus a thumbnail (`thumb_path`), so we store
+  **transcoded JPEG only** — the original HEIC is discarded (keeping originals would be an extra column).
 - **10 MB** per photo · **~500px** thumbs · EXIF stripped.
 
 ### Error & edge states
@@ -558,7 +563,7 @@ Consolidated catalog — flows reference this section instead of re-describing e
 | Not found (drink / producer / user / check-in) | Plain **404 page** — no cutesy messages |
 | Validation error | Inline error, form preserved (per flow) |
 | Logged-out → login-required surface | Redirect to `/login`, **return to the original page after login** |
-| Non-admin → `/admin` | 403 / redirect |
+| Non-admin → `/admin` | **403** (logged in) · redirect to `/login` (logged out) |
 | Delete/modify someone else's check-in | Denied — action hidden or rejected |
 | CSRF failure | Reject (400) |
 | Invalid login | "Invalid username or password" — never reveal which |

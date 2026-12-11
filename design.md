@@ -43,7 +43,8 @@ without connectivity to the server.
 
 - SQLite-WASM (official sqlite.org wasm build, vendored) for the offline catalog and search (FTS5).
 - Vanilla JS otherwise: service worker, offline outbox, snapshot handling, HTMX/Alpine glue. Keep
-  custom JS files small and single purpose.
+  custom JS files small and single purpose. IndexedDB access uses `idb` (a tiny vendored wrapper) —
+  recorded here so it's a dependency decision, not a surprise.
 - Barcode scanning (M5) will need a vendored JS library (the native `BarcodeDetector` API is not
   reliably available on iOS Safari). Recorded here so it's a decision, not a surprise.
 
@@ -149,7 +150,9 @@ checkins (
   created_at TEXT NOT NULL,             -- when the user drank it
   logged_at TEXT NOT NULL,              -- when the row was created
   deleted INTEGER NOT NULL DEFAULT 0,   -- tombstone; rows are never hard-deleted or edited
-  imported_from TEXT                    -- M4: 'untappd' import marker (idempotency + badge)
+  imported_from TEXT,                   -- M4: source-system marker for the imported badge ('untappd')
+  source_checkin_id TEXT                -- M4: source system's check-in id (e.g. Untappd checkin_id),
+                                        -- the idempotent-import dedupe key; NULL unless imported
 )
 
 photos (
@@ -189,30 +192,43 @@ account.**
 
 **Public (no login required):**
 
-- `GET /drinks`, `GET /drinks/{id}`, `GET /producers/{id}` — catalog pages.
-- `GET /search?q=&category=` — server-side search (HTMX partial results); returns drinks + producers.
+- `GET /drinks`, `GET /drinks/{id}`, `GET /producers`, `GET /producers/{id}` — catalog pages.
+- `GET /search?q=&category=` — server-side search (FTS5 over drinks/producers with a normalized-
+  substring LIKE fallback; HTMX partial results); returns drinks + producers. The category filter
+  applies to drinks only (producers have no category).
 
 **Session-authenticated:**
 
 - `GET /` — timeline. M1: self-only; M4: widened to followed users + self.
 - `GET /u/{username}` — profile with check-in history (login required).
 - `GET /checkins/{id}` — check-in detail (M1).
-- `POST /login`, `POST /logout`, `GET /signup` — auth.
+- `GET /login`, `POST /login`, `POST /logout`, `GET /signup` — auth.
+- `GET /settings` — account settings (M1): edit display name, change password
+  (`POST /settings/profile`, `POST /settings/password`).
+- `POST /checkins/new` — check-in form submit (HTML; works with JS disabled). The PWA's offline batch
+  path is `POST /api/checkins`.
 - `POST /drinks/new`, `POST /producers/new` — create drink / producer.
-- `POST /import/untappd` — Untappd import upload (M4).
+- `POST /u/{username}/follow`, `POST /u/{username}/unfollow` — follow / unfollow (M4); follower and
+  following lists are login-only.
+- `GET /import/untappd`, `POST /import/untappd` — Untappd import (M4): instructions + upload, then a
+  preview / confirm step.
 
 **Admin-only:**
 
 - `GET /admin` — user list (M1).
 - `POST /admin/users/{id}/password` — reset a user's password (M1).
-- `POST /admin/users/{id}/delete` — delete a user's account (M1; keeps their check-ins, anonymized).
-- `POST /admin/merge` — merge admin tool (M4).
+- `POST /admin/users/{id}/delete` — delete a user's account (M1). Removes the `users` and `sessions`
+  rows; their check-ins are kept and render under a "deleted user" placeholder (no profile link).
+- `POST /admin/users/{id}/promote` — grant admin to a user (M1).
+- `GET /admin/merge`, `POST /admin/merge` — merge admin tool (M4): worklist + confirm.
 
 ### JSON API (used by the PWA offline features; same session auth)
 
 - `GET /api/snapshot` — full catalog snapshot as a prebuilt SQLite database file, generated on demand
-  and cached to the volume. Schema: `drinks`, `producers` tables (active rows only, `merged_into`
-  resolved), plus FTS5 virtual tables over (drink name, producer name, style) and (producer name).
+  and cached to the volume. Schema: `drinks`, `producers` tables with live rows only — merged rows are
+  excluded and any reference to one resolves to the surviving row (drinks: `active = 1`; producers have
+  no `active` column, so live = `merged_into IS NULL`) — plus FTS5 virtual tables over (drink name,
+  producer name, style) and (producer name).
   Served with `ETag`; `If-None-Match` returns 304. Target < 10 MB gzipped for 100k drinks.
 - `GET /api/changes?since=<iso8601>` — JSON delta of rows created, updated, merged, or tombstoned
   since `since`: `{ "watermark": ..., "drinks": [...], "producers": [...] }` where each entry carries
@@ -284,8 +300,8 @@ file, not IndexedDB)
 
 - PWA must be installed to Home Screen for reliable storage; show a one-time install hint on iOS (no
   `beforeinstallprompt` there).
-- SQLite-WASM in OPFS requires SharedArrayBuffer-free COOP/COEP not at all for the single-threaded
-  build — use the single-threaded wasm build and do not require COOP/COEP headers.
+- Use the single-threaded SQLite-WASM build (no SharedArrayBuffer), so no COOP/COEP headers are
+  required at all.
 - No Background Sync API reliance; the flush-on-open pattern above is the mechanism.
 
 ## 7. Deployment
@@ -296,9 +312,11 @@ Single Dockerfile (python:3.12-slim base):
   uvicorn), serve with uvicorn.
 - Volume mount: `/data` containing `threebeers.db`, `photos/`, and `snapshot/` (generated snapshot
   cache).
-- Config via env: `THREEBEERS_SECRET_KEY`, `THREEBEERS_ADMIN_USER` (optional, bootstraps first admin
-  by setting `is_admin`), `THREEBEERS_BASE_URL`, and `THREEBEERS_ALLOW_SIGNUP` (optional; signup is
-  open by default — set this only to close signup).
+- Config via env:
+  - `THREEBEERS_SECRET_KEY` — signing key for session cookies and CSRF tokens.
+  - `THREEBEERS_ADMIN_USER` (optional) — bootstraps the first admin by setting `is_admin`.
+  - `THREEBEERS_BASE_URL` — the instance's public base URL, used to build absolute links.
+  - `THREEBEERS_ALLOW_SIGNUP` (optional) — signup is open by default; set this only to close signup.
 - The snapshot is rebuilt lazily when stale (older than N writes or on request if missing); building
   it is a plain SQL export, no background workers needed.
 
@@ -315,12 +333,12 @@ exposed. Backups: copy `/data`. Document this in the README; do not add a databa
 ## 9. Milestones
 
 **M1 — Core loop (online only)**
-signup/login (server-side `sessions` table, open signup) · admin password reset + account deletion
-(minimal admin area: user list) · create producer/drink with category (dedupe check centralized in one
-routine, so a barcode criterion can be added later) · check-in with half-step rating/note/venue
-(rating optional, floor 0, number-only display; multiple photos) · timeline (self-only) · user profile
-(check-ins + drinks count + server-rendered activity grid) · server-side search with category filter
-(returns drinks + producers).
+signup/login (server-side `sessions` table, open signup) · account settings (display name, change
+password) · admin password reset + account deletion + promote (minimal admin area: user list) · create
+producer/drink with category (dedupe check centralized in one routine, so a barcode criterion can be
+added later) · check-in with half-step rating/note/venue (rating optional, floor 0, number-only
+display; multiple photos) · timeline (self-only) · user profile (check-ins + unique drinks count +
+server-rendered activity grid) · server-side search with category filter (returns drinks + producers).
 
 **M2 — Docker + PWA**
 Dockerfile · compose · manifest · service-worker shell caching · install prompt.
