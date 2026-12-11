@@ -1,0 +1,361 @@
+# Design: threebeers
+
+A self-hostable, open alternative to Untappd. Server-rendered web app, installable as a PWA,
+deployed as a single Docker container. Offline tolerant: drink lookup and check-in logging must work
+without connectivity to the server.
+
+## 1. Goals and non-goals
+
+### Goals
+
+- Users track what they drink across categories: beer, cider, wine, mead, spirits, and craft pop:
+  search a catalog, add drinks, log check-ins with rating, note, venue, photo.
+- Self-hosters run one Docker container; backups = copying a volume.
+- Works as an installable PWA on iOS and Android.
+- Lookup and check-in logging work with no server connectivity.
+- Multi-user: shared catalog, personal timelines, friends' activity feed.
+- Buildable incrementally by AI coding agents with minimal boilerplate.
+
+### Non-goals (for v1)
+
+- No native mobile apps.
+- No federation/multi-instance sync (single source of truth per instance).
+- No geo/maps features, no venue database beyond free-text venue names.
+- No importers except Untappd export (nice-to-have, later).
+- No monetization, no public multi-tenant hosting.
+
+## 2. Stack (decided — do not substitute)
+
+### Server
+
+- Python 3.12+, FastAPI, Jinja2 templates.
+- SQLite as the database via SQLAlchemy 2.x (ORM) + Alembic (migrations). No Postgres. One container,
+  one volume, one file.
+- Auth: session cookies, argon2 password hashing. No OAuth in v1. Sessions are stored server-side in a
+  `sessions` table (§4). All state-changing requests are CSRF-protected (§10).
+- HTML interactions: HTMX for partial page updates, Alpine.js for local UI state. No JS bundler, no
+  npm, no TypeScript. Static JS files only, served from `app/static/`.
+- Photos: stored on the filesystem volume; thumbnails generated with Pillow. EXIF stripped on upload.
+  HEIC/HEIF uploads are accepted and transcoded to JPEG server-side via `pillow-heif` (a Pillow
+  plugin) before storing. Only the transcoded JPEG + thumbnail are kept; the original is discarded.
+
+### Client
+
+- SQLite-WASM (official sqlite.org wasm build, vendored) for the offline catalog and search (FTS5).
+- Vanilla JS otherwise: service worker, offline outbox, snapshot handling, HTMX/Alpine glue. Keep
+  custom JS files small and single purpose.
+- Barcode scanning (M5) will need a vendored JS library (the native `BarcodeDetector` API is not
+  reliably available on iOS Safari). Recorded here so it's a decision, not a surprise.
+
+### Hard rules for agents
+
+- No SSR frameworks on the client. No React/Svelte/Vue.
+- Every page must work with JavaScript disabled except the offline features (check-in form posts
+  normally; it just fails visibly when offline).
+- Do not add dependencies without updating this doc's stack section.
+
+## 3. Architecture overview
+
+- FastAPI serves HTML (Jinja2) for all pages and a small JSON API under `/api/` for the PWA's
+  offline/sync features.
+- The service worker (`app/static/sw.js`) precaches the app shell and uses stale-while-revalidate for
+  navigations, so recently visited pages open offline.
+- Three pieces of state live client-side:
+  1. `catalog.db`: a SQLite database (built server-side, downloaded via the snapshot API) containing
+     the drink catalog with FTS5 search indexes, queried through SQLite-WASM in the browser.
+  2. `outbox`: check-ins (with photo bytes) and deletes queued while offline, in IndexedDB.
+  3. `meta`: snapshot watermark and sync state, in IndexedDB.
+- The server is the source of truth. The client never resolves conflicts; append-only events with
+  client-generated IDs make conflicts nearly impossible (see §6).
+
+## 4. Data model
+
+IDs: `TEXT` primary keys, client-generated UUIDv7 (or ULID) for user-created rows so offline creation
+needs no server round-trip. Server-generated rows use the same scheme. Timestamps: UTC ISO 8601 TEXT.
+Categories: `beer`, `cider`, `wine`, `mead`, `spirits`, `pop` (stored as TEXT, validated in
+application code against this list; adding a category is a code change, not a migration).
+
+```sql
+users (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE,        -- 3-32 chars [a-z0-9_], stored lowercased
+  password_hash TEXT NOT NULL,          -- argon2id
+  display_name TEXT,                    -- optional at signup, editable
+  is_admin INTEGER NOT NULL DEFAULT 0,  -- M1; bootstrapped by THREEBEERS_ADMIN_USER (§7)
+  created_at TEXT NOT NULL
+)
+
+sessions (                              -- M1; server-side sessions
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL              -- 30-day sliding window; expired rows cleaned lazily
+)
+
+producers (                             -- brewery, winery, distillery, meadery, cidery, popmaker
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  name_norm TEXT NOT NULL,              -- lowercased, punctuation-stripped
+  kind TEXT NOT NULL,                   -- brewery|cidery|winery|meadery|distillery|popmaker|other
+  location TEXT,
+  notes TEXT,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  merged_into TEXT REFERENCES producers(id),
+  -- M5 provenance (additive; deferrable without rewriting the model):
+  barcode TEXT,
+  source TEXT,
+  external_id TEXT
+)
+
+drinks (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  name_norm TEXT NOT NULL,
+  producer_id TEXT NOT NULL REFERENCES producers(id),
+  category TEXT NOT NULL,               -- see categories above
+  style TEXT,                           -- free text
+  abv REAL,
+  vintage INTEGER,                      -- wine/mead: year, nullable
+  details TEXT,                         -- JSON: category-specific extras (e.g. {"barrel": "..."});
+                                        -- free-form, not queried. Keep for non-identifying extras
+                                        -- only so M5 provenance columns stay clean.
+  notes TEXT,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  merged_into TEXT REFERENCES drinks(id),
+  active INTEGER NOT NULL DEFAULT 1,    -- 0 = hidden/merged
+  -- M5 provenance (additive):
+  barcode TEXT,
+  source TEXT,
+  external_id TEXT
+)
+-- Uniqueness intent: one active drink per (producer_id, name_norm).
+-- Enforced in application code with a dedupe check on create, not a DB
+-- constraint (merging makes hard constraints awkward). The dedupe check is
+-- centralized in ONE routine that create/merge/sync/import all call, so a
+-- barcode criterion can be added later (M5) as a one-place change.
+
+checkins (
+  id TEXT PRIMARY KEY,                  -- client-generated UUIDv7
+  user_id TEXT NOT NULL REFERENCES users(id),
+  drink_id TEXT NOT NULL REFERENCES drinks(id),
+  rating INTEGER CHECK (rating BETWEEN 0 AND 10),
+                                        -- half-steps: stored int is 2x the displayed rating
+                                        -- (7 == 3.5). API and UI use 0..5 floats in 0.5
+                                        -- increments. 0 is the valid floor; NULL = no rating.
+  note TEXT,
+  venue TEXT,                           -- free text
+  created_at TEXT NOT NULL,             -- when the user drank it
+  logged_at TEXT NOT NULL,              -- when the row was created
+  deleted INTEGER NOT NULL DEFAULT 0,   -- tombstone; rows are never hard-deleted or edited
+  imported_from TEXT                    -- M4: 'untappd' import marker (idempotency + badge)
+)
+
+photos (
+  id TEXT PRIMARY KEY,                  -- client-generated UUIDv7
+  checkin_id TEXT NOT NULL REFERENCES checkins(id),
+  path TEXT NOT NULL,                   -- volume-relative; transcoded JPEG only
+  thumb_path TEXT NOT NULL,
+  width INTEGER,
+  height INTEGER,
+  created_at TEXT NOT NULL
+)
+
+follows (
+  follower_id TEXT NOT NULL REFERENCES users(id),
+  followee_id TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (follower_id, followee_id)
+)
+```
+
+### Merge semantics
+
+- Merging drink A into B: set `A.merged_into = B.id`, `A.active = 0`. Check-ins keep pointing at A;
+  every read resolves through `merged_into` chains (single-hop is enough for v1; the merge tool must
+  refuse to merge into a drink that is itself merged).
+- Same for producers.
+- The merge tool is an admin page: find duplicates by normalized name + producer, pick survivor,
+  confirm. It is limited to **detected duplicates** (same normalized name), surfaced as an
+  auto-listed worklist.
+
+## 5. Server API
+
+### HTML routes (Jinja2)
+
+Split by the privacy stance (§ flows.md): **the catalog is public; everything about people requires an
+account.**
+
+**Public (no login required):**
+
+- `GET /drinks`, `GET /drinks/{id}`, `GET /producers/{id}` — catalog pages.
+- `GET /search?q=&category=` — server-side search (HTMX partial results); returns drinks + producers.
+
+**Session-authenticated:**
+
+- `GET /` — timeline. M1: self-only; M4: widened to followed users + self.
+- `GET /u/{username}` — profile with check-in history (login required).
+- `GET /checkins/{id}` — check-in detail (M1).
+- `POST /login`, `POST /logout`, `GET /signup` — auth.
+- `POST /drinks/new`, `POST /producers/new` — create drink / producer.
+- `POST /import/untappd` — Untappd import upload (M4).
+
+**Admin-only:**
+
+- `GET /admin` — user list (M1).
+- `POST /admin/users/{id}/password` — reset a user's password (M1).
+- `POST /admin/users/{id}/delete` — delete a user's account (M1; keeps their check-ins, anonymized).
+- `POST /admin/merge` — merge admin tool (M4).
+
+### JSON API (used by the PWA offline features; same session auth)
+
+- `GET /api/snapshot` — full catalog snapshot as a prebuilt SQLite database file, generated on demand
+  and cached to the volume. Schema: `drinks`, `producers` tables (active rows only, `merged_into`
+  resolved), plus FTS5 virtual tables over (drink name, producer name, style) and (producer name).
+  Served with `ETag`; `If-None-Match` returns 304. Target < 10 MB gzipped for 100k drinks.
+- `GET /api/changes?since=<iso8601>` — JSON delta of rows created, updated, merged, or tombstoned
+  since `since`: `{ "watermark": ..., "drinks": [...], "producers": [...] }` where each entry carries
+  an `op: "upsert" | "tombstone"`. The client applies these to its local SQLite copy (upserts by id;
+  tombstones set active = 0 and remove from FTS).
+- `POST /api/checkins` — accepts a batch:
+  `{ "checkins": [ {id, drink_id, rating, note, venue, created_at, photos: [{id, ...}] } ] }`.
+  `rating` is a 0–5 float in 0.5 increments; the server stores it doubled as an integer half-step.
+  Response: `{ "accepted": [ids], "rejected": [ {id, error} ] }`. Idempotent: re-posting an existing
+  id is an `accepted` no-op.
+- `POST /api/photos` — multipart upload (check-in id + file), referenced by client-generated photo id.
+- `POST /api/drinks`, `POST /api/producers` — same idempotent contract as check-ins (client-generated
+  ids), used when offline-created rows flush.
+- `DELETE /api/checkins/{id}` — soft delete (sets tombstone), also queued in the outbox when offline;
+  represented in batches as `{id, deleted: true}`. Photo files and rows are removed on delete.
+- `GET /api/barcode/{code}` — M5: server-side proxy that queries the external source, caches, and
+  returns the result. Cleaner than client-side (CORS, rate limits, key hygiene). Sends only the
+  barcode string off-instance — no user-identifying data.
+
+### Sync rules
+
+- The client outbox flushes oldest-first; a rejected item (e.g., `drink_id` unknown to the server
+  because that drink was created offline too) is resolved in this order: (1) drink exists → accept;
+  (2) drink was created offline by this user → client re-posts the drink first, then the check-in;
+  (3) still failing → mark the item `stuck` and surface it in the UI rather than dropping it.
+- Server never mutates client-generated ids.
+
+## 6. Offline contract (the important part)
+
+### Service worker (`sw.js`)
+
+- Precache: app shell (HTML pages are dynamic, so precache only static assets, manifest, icons, the
+  vendored SQLite-WASM binary, and a small `offline.html` fallback).
+- Navigations: stale-while-revalidate — serve cached copy if present, always revalidate in background.
+  This gives "recently visited pages open offline" for free.
+- Never cache: `/api/*` POSTs, login pages. The snapshot GET may be cached by the SW opportunistically,
+  but the app must not depend on it.
+
+### Client storage (IndexedDB via the `idb` library; SQLite-WASM uses its own OPFS-backed database
+file, not IndexedDB)
+
+- `catalog.db` — SQLite-WASM database in OPFS: `drinks`, `producers`, FTS5 index. Search = FTS5
+  queries against the local copy, with a category filter. Falls back to simple normalized-substring
+  LIKE only if FTS fails to initialize.
+- `outbox` — queued check-ins and deletes:
+  `{ id, op: 'checkin'|'delete', payload, created_at, status: 'pending'|'sent'|'stuck', last_error }`
+  (IndexedDB). **Photo bytes are held in IndexedDB alongside the queued check-in**; on reconnect the
+  check-in flushes first, then its photos upload by id (`POST /api/photos`).
+- `meta` — snapshot watermark + ETag (IndexedDB).
+
+### Client behavior
+
+- On load and on `online` event and on `visibilitychange`: if outbox has pending items, flush.
+- Check-in form: if `navigator.onLine` is false or the POST fails, write to outbox and show "queued —
+  will sync when connected". Never silently drop input.
+- Search bar on the check-in flow searches the local catalog (FTS5) first, then (if online) the
+  server; results merge, local wins on id.
+- **Offline-created drinks/producers are inserted into the local catalog on creation** so they are
+  searchable offline right away (not just after a round-trip); the later sync reconciles by the same
+  client-generated id (an upsert, no conflict).
+- Snapshot refresh: on app load when online, `GET /api/snapshot` with `If-None-Match`; on 304, then
+  `GET /api/changes?since=<watermark>` and apply deltas to the local DB. On first run or corruption:
+  full snapshot download. Re-download the full snapshot only on integrity failure, not on every
+  mismatch.
+- Storage: request persistence via `navigator.storage.persist()` after first install (OPFS files are
+  not subject to the 7-day eviction rule for installed PWAs; this protects the non-installed case).
+
+### iOS specifics
+
+- PWA must be installed to Home Screen for reliable storage; show a one-time install hint on iOS (no
+  `beforeinstallprompt` there).
+- SQLite-WASM in OPFS requires SharedArrayBuffer-free COOP/COEP not at all for the single-threaded
+  build — use the single-threaded wasm build and do not require COOP/COEP headers.
+- No Background Sync API reliance; the flush-on-open pattern above is the mechanism.
+
+## 7. Deployment
+
+Single Dockerfile (python:3.12-slim base):
+
+- Install deps, copy app, run Alembic migrations on container start (`alembic upgrade head` before
+  uvicorn), serve with uvicorn.
+- Volume mount: `/data` containing `threebeers.db`, `photos/`, and `snapshot/` (generated snapshot
+  cache).
+- Config via env: `THREEBEERS_SECRET_KEY`, `THREEBEERS_ADMIN_USER` (optional, bootstraps first admin
+  by setting `is_admin`), `THREEBEERS_BASE_URL`, and `THREEBEERS_ALLOW_SIGNUP` (optional; signup is
+  open by default — set this only to close signup).
+- The snapshot is rebuilt lazily when stale (older than N writes or on request if missing); building
+  it is a plain SQL export, no background workers needed.
+
+docker-compose.yml: one service, one named volume, optional Caddy service for TLS when publicly
+exposed. Backups: copy `/data`. Document this in the README; do not add a database server.
+
+## 8. PWA requirements
+
+- `manifest.webmanifest`: name "threebeers", icons (192/512, maskable), `display: standalone`,
+  `start_url: /`, theme color.
+- Installable and functional on iOS Safari 17+ and Android Chrome.
+- Lighthouse PWA installability: passing.
+
+## 9. Milestones
+
+**M1 — Core loop (online only)**
+signup/login (server-side `sessions` table, open signup) · admin password reset + account deletion
+(minimal admin area: user list) · create producer/drink with category (dedupe check centralized in one
+routine, so a barcode criterion can be added later) · check-in with half-step rating/note/venue
+(rating optional, floor 0, number-only display; multiple photos) · timeline (self-only) · user profile
+(check-ins + drinks count + server-rendered activity grid) · server-side search with category filter
+(returns drinks + producers).
+
+**M2 — Docker + PWA**
+Dockerfile · compose · manifest · service-worker shell caching · install prompt.
+
+**M3 — Offline**
+snapshot generation + download · SQLite-WASM local catalog + FTS5 search · changes/delta application ·
+outbox + flush · stuck-item UI · photo queueing (multiple photos; HEIC transcoded to JPEG
+server-side) · offline-created drinks/producers inserted into the local catalog on creation (sync
+reconciles by id).
+
+**M4 — Community**
+follows (online-only; follower/following lists login-only) · feed (widen timeline to followed users +
+self) · merge admin tool (auto-listed worklist, detected duplicates only) · Untappd import (JSON +
+CSV, skip photos).
+
+**M5 — Barcode + external sources**
+barcode scanning (vendored JS lib) · external-source proxy (Open Food Facts / TTB COLA / OpenBeerDB —
+to be evaluated) · provenance fields on drinks/producers (`barcode`, `source`, `external_id`) ·
+barcode dedupe criterion · scan → pull in drink → rate flow.
+
+> Standing rule: each milestone ends in a working, committed state with tests passing.
+
+## 10. Conventions for coding agents
+
+- Read this doc before changing anything in §4, §5, or §6; those are the contract. Changing them
+  requires updating the doc in the same commit.
+- Python: type hints everywhere, ruff for lint/format, pytest for tests. Every API endpoint gets a
+  test; outbox/sync logic gets tests for the offline cases (re-post, stuck, tombstone) explicitly.
+  Rating half-step conversion (API float <-> stored int) gets boundary tests.
+- CSRF: all state-changing requests (form POSTs and API writes) are CSRF-protected. Not optional with
+  session-cookie auth.
+- Templates: Jinja2 components in `app/templates/partials/`, HTMX partials suffixed `_partial.html`.
+- Keep the dependency list short. Every new dependency is a decision, not a default. The vendored
+  SQLite-WASM binary is the one exception; pin its version in the repo and note it here when bumped.
+- Migrations: one Alembic revision per schema change, never edit a pushed migration.
+- Do not introduce: npm, bundlers, CSS frameworks with build steps (plain CSS or a single vendored
+  file), ORM-free SQL outside Alembic and the snapshot builder, background task queues (nothing in v1
+  needs one).
