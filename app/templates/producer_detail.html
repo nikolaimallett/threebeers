@@ -12,5 +12,21 @@
 
 {% if producer.notes %}<p>{{ producer.notes }}</p>{% endif %}
 
+{% if drinks %}
+<section>
+  <h2>Drinks</h2>
+  <ul class="catalog-list">
+    {% for drink in drinks %}
+    <li>
+      <a href="/drinks/{{ drink.id }}">{{ drink.name }}</a>
+      — {{ drink.category }}{% if drink.style %}, {{ drink.style }}{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% else %}
+<p>No drinks from this producer yet.</p>
+{% endif %}
+
 <p><a href="/drinks/new?producer_id={{ producer.id }}">Add a drink</a></p>
 {% endblock %}

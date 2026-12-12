@@ -13,6 +13,7 @@ from app.catalog import (
     validate_vintage,
 )
 from app.models import Drink, Producer, User
+from app.util import new_id, utcnow_iso
 
 
 @pytest.fixture
@@ -508,3 +509,88 @@ def test_dedupe_routine_excludes_merged_producer(signed_up_client, db, create_pr
     db.commit()
     db.expire_all()
     assert find_duplicate_producer(db, "test brewery") is None
+
+
+# --- index pages (search slice) ---------------------------------------------------
+
+
+def _make_producer(db, name="Test Brewery"):
+    producer = Producer(
+        id=new_id(),
+        name=name,
+        name_norm=normalize_name(name),
+        kind="brewery",
+        created_by="seed",
+        created_at=utcnow_iso(),
+    )
+    db.add(producer)
+    db.commit()
+    return producer
+
+
+def _make_drink(db, producer, name="Test Beer", category="beer", style=None):
+    drink = Drink(
+        id=new_id(),
+        name=name,
+        name_norm=normalize_name(name),
+        producer_id=producer.id,
+        category=category,
+        style=style,
+        created_by="seed",
+        created_at=utcnow_iso(),
+    )
+    db.add(drink)
+    db.commit()
+    return drink
+
+
+def test_drinks_index_lists_live_drinks_sorted(client, db):
+    producer = _make_producer(db)
+    _make_drink(db, producer, "Zeta")
+    _make_drink(db, producer, "Alpha", style="Pale Ale")
+    merged = _make_drink(db, producer, "Merged One")
+    merged.active = 0  # simulate a merge (the merge tool is M4)
+    db.commit()
+
+    response = client.get("/drinks")  # the index is public
+    assert response.status_code == 200
+    assert response.text.index("Alpha") < response.text.index("Zeta")
+    assert "Merged One" not in response.text
+    assert f"/producers/{producer.id}" in response.text
+
+
+def test_drinks_index_empty(client):
+    response = client.get("/drinks")
+    assert response.status_code == 200
+    assert "No drinks yet." in response.text
+
+
+def test_producers_index_lists_live_sorted(client, db):
+    _make_producer(db, "Zeta Brewery")
+    _make_producer(db, "Alpha Brewery")
+    merged = _make_producer(db, "Merged Brewery")
+    survivor = _make_producer(db, "Survivor Brewery")
+    merged.merged_into = survivor.id  # simulate a merge (the merge tool is M4)
+    db.commit()
+
+    response = client.get("/producers")
+    assert response.status_code == 200
+    assert response.text.index("Alpha Brewery") < response.text.index("Zeta Brewery")
+    assert "Merged Brewery" not in response.text
+
+
+def test_producers_index_empty(client):
+    response = client.get("/producers")
+    assert response.status_code == 200
+    assert "No producers yet." in response.text
+
+
+def test_producer_detail_lists_drinks(signed_up_client, db, create_producer):
+    producer = create_producer()
+    drink = _make_drink(db, producer, "Test Beer", style="Pale Ale")
+    page = signed_up_client.get(f"/producers/{producer.id}")
+    assert page.status_code == 200
+    assert f"/drinks/{drink.id}" in page.text
+    assert "Test Beer" in page.text
+    assert "beer" in page.text
+    assert "Pale Ale" in page.text

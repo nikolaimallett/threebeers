@@ -1,0 +1,32 @@
+{% if not queried %}
+<p>Type a drink or producer name to search.</p>
+{% elif not drinks and not producers %}
+<p>No results. Can't find it? <a href="/drinks/new">Add a drink</a>.</p>
+{% else %}
+{% if drinks %}
+<section>
+  <h2>Drinks</h2>
+  <ul class="results">
+    {% for drink in drinks %}
+    <li>
+      <a href="/drinks/{{ drink.id }}">{{ drink.name }}</a>
+      — {{ drink.producer_name }}, {{ drink.category }}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% if producers %}
+<section>
+  <h2>Producers</h2>
+  <ul class="results">
+    {% for producer in producers %}
+    <li>
+      <a href="/producers/{{ producer.id }}">{{ producer.name }}</a>
+      — {{ producer.kind }}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endif %}

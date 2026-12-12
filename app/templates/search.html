@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+
+{% block title %}Search — threebeers{% endblock %}
+
+{% block content %}
+<h1>Search</h1>
+
+<form class="stack" method="get" action="/search">
+  <label class="field">
+    <span>Drink or producer</span>
+    <input type="search" name="q" value="{{ q }}" autofocus
+           hx-get="/search" hx-trigger="search, input changed delay:300ms"
+           hx-include="closest form" hx-target="#results" hx-swap="innerHTML">
+  </label>
+  <label class="field">
+    <span>Category</span>
+    <select name="category">
+      <option value="">— all categories —</option>
+      {% for c in categories %}
+      <option value="{{ c }}"{% if c == category %} selected{% endif %}>{{ c }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit">Search</button>
+</form>
+
+<div id="results">
+  {% include "partials/search_results_partial.html" %}
+</div>
+{% endblock %}

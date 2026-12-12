@@ -200,7 +200,10 @@ account.**
 - `GET /drinks`, `GET /drinks/{id}`, `GET /producers`, `GET /producers/{id}` — catalog pages.
 - `GET /search?q=&category=` — server-side search (FTS5 over drinks/producers with a normalized-
   substring LIKE fallback; HTMX partial results); returns drinks + producers. The category filter
-  applies to drinks only (producers have no category).
+  applies to drinks only (producers have no category). The FTS5 indexes (`drinks_fts`,
+  `producers_fts`) are derived objects kept in sync by triggers and rebuildable from the core
+  tables; the migration skips them when the SQLite build lacks FTS5, and search then runs on the
+  LIKE fallback. Results are capped at 100 per section.
 
 **Session-authenticated:**
 

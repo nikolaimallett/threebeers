@@ -1,13 +1,12 @@
-"""Catalog routes (M1): create + view producers and drinks.
+"""Catalog routes (M1): browse + create producers and drinks.
 
-Index entry points ("add a drink" from the drinks index, search, etc.) and
-the drink/producer list on detail pages land with the search slice; the
-check-in jump from the drink dedupe prompt lands with the check-in slice.
+The check-in jump from the drink dedupe prompt lands with the check-in slice.
 """
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
 
 from app.catalog import (
     CATEGORIES,
@@ -35,6 +34,18 @@ _RETURN_TO_DRINK_FORM = "/drinks/new"
 
 
 # --- producers ----------------------------------------------------------------
+
+
+@router.get("/producers")
+def producers_index(request: Request, db: Session = Depends(get_db)):
+    producers = list(
+        db.scalars(select(Producer).where(Producer.merged_into.is_(None)).order_by(Producer.name))
+    )
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "producers.html",
+        {"user": get_current_user(request, db), "producers": producers},
+    )
 
 
 def _render_producer_form(
@@ -153,14 +164,46 @@ def producer_detail(request: Request, producer_id: str, db: Session = Depends(ge
     producer = db.get(Producer, producer_id)
     if producer is None:
         raise HTTPException(status_code=404)
+    drinks = list(
+        db.scalars(
+            select(Drink)
+            .where(
+                Drink.producer_id == producer_id,
+                Drink.active == 1,
+                Drink.merged_into.is_(None),
+            )
+            .order_by(Drink.name)
+        )
+    )
     return request.app.state.templates.TemplateResponse(
         request,
         "producer_detail.html",
-        {"user": get_current_user(request, db), "producer": producer},
+        {
+            "user": get_current_user(request, db),
+            "producer": producer,
+            "drinks": drinks,
+        },
     )
 
 
 # --- drinks -------------------------------------------------------------------
+
+
+@router.get("/drinks")
+def drinks_index(request: Request, db: Session = Depends(get_db)):
+    drinks = list(
+        db.scalars(
+            select(Drink)
+            .where(Drink.active == 1, Drink.merged_into.is_(None))
+            .options(selectinload(Drink.producer))
+            .order_by(Drink.name)
+        )
+    )
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "drinks.html",
+        {"user": get_current_user(request, db), "drinks": drinks},
+    )
 
 
 def _render_drink_form(

@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+
+{% block title %}Producers — threebeers{% endblock %}
+
+{% block content %}
+<h1>Producers</h1>
+
+{% if producers %}
+<ul class="catalog-list">
+  {% for producer in producers %}
+  <li>
+    <a href="/producers/{{ producer.id }}">{{ producer.name }}</a>
+    — {{ producer.kind }}{% if producer.location %}, {{ producer.location }}{% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p>No producers yet. <a href="/producers/new">Add a producer</a>.</p>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+
+{% block title %}Drinks — threebeers{% endblock %}
+
+{% block content %}
+<h1>Drinks</h1>
+
+{% if drinks %}
+<ul class="catalog-list">
+  {% for drink in drinks %}
+  <li>
+    <a href="/drinks/{{ drink.id }}">{{ drink.name }}</a>
+    — <a href="/producers/{{ drink.producer.id }}">{{ drink.producer.name }}</a>,
+    {{ drink.category }}
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p>No drinks yet. <a href="/drinks/new">Add a drink</a>.</p>
+{% endif %}
+{% endblock %}
