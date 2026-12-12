@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import inspect
@@ -89,6 +89,16 @@ def create_app() -> FastAPI:
 
     app.state.templates = templates
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    # The PWA manifest (design.md §8) is served from the root so its install
+    # scope stays "/": a manifest's default scope is its own directory, and
+    # the manifest lives in /static/.
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    def manifest() -> FileResponse:
+        return FileResponse(
+            STATIC_DIR / "manifest.webmanifest",
+            media_type="application/manifest+json",
+        )
 
     @app.middleware("http")
     async def refresh_session_cookie(request: Request, call_next):
