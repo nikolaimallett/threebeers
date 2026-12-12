@@ -33,6 +33,7 @@
   <label class="field">
     <span>Category</span>
     <select name="category" required>
+      <option value="">— pick a category —</option>
       {% for c in categories %}
       <option value="{{ c }}" {% if c == category %}selected{% endif %}>{{ c }}</option>
       {% endfor %}

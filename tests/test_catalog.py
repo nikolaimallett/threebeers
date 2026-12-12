@@ -166,6 +166,25 @@ def test_drink_form_renders_producers(signed_up_client, create_producer):
     for category in ("beer", "cider", "wine", "mead", "spirits", "pop"):
         assert f'value="{category}"' in response.text
     assert "/producers/new?return_to=/drinks/new" in response.text
+    # Nothing is preselected: the placeholder must come before the categories.
+    assert "— pick a category —" in response.text
+
+
+def test_drink_create_missing_category(signed_up_client, db, extract_csrf, create_producer):
+    producer = create_producer()
+    html = signed_up_client.get("/drinks/new").text
+    response = signed_up_client.post(
+        "/drinks/new",
+        data={
+            "name": "Test Beer",
+            "producer_id": producer.id,
+            "category": "",
+            "csrf_token": extract_csrf(html),
+        },
+    )
+    assert response.status_code == 200
+    assert "Pick a category." in response.text
+    assert db.scalar(select(func.count()).select_from(Drink)) == 0
 
 
 def test_drink_create_happy(signed_up_client, db, extract_csrf, create_producer):
