@@ -204,17 +204,21 @@ account.**
   `producers_fts`) are derived objects kept in sync by triggers and rebuildable from the core
   tables; the migration skips them when the SQLite build lacks FTS5, and search then runs on the
   LIKE fallback. Results are capped at 100 per section.
+- `GET /checkins/pick?q=` — drink-picker results for the check-in form: the same search engine,
+  drinks only, as a fragment (capped at 10).
 
 **Session-authenticated:**
 
 - `GET /` — timeline. M1: self-only; M4: widened to followed users + self.
 - `GET /u/{username}` — profile with check-in history (login required).
 - `GET /checkins/{id}` — check-in detail (M1).
+- `POST /checkins/{id}/delete` — soft delete (tombstone), owner only (M1).
 - `GET /signup`, `POST /signup`, `GET /login`, `POST /login`, `POST /logout` — auth.
 - `GET /settings` — account settings (M1): edit display name, change password
   (`POST /settings/profile`, `POST /settings/password`).
-- `POST /checkins/new` — check-in form submit (HTML; works with JS disabled). The PWA's offline batch
-  path is `POST /api/checkins`.
+- `GET /checkins/new` — check-in form (M1): drink picker with JS, plain text
+  input without; `POST /checkins/new` submits it (HTML; works with JS
+  disabled). The PWA's offline batch path is `POST /api/checkins`.
 - `GET /producers/new`, `GET /drinks/new` — creation form pages (M1).
 - `POST /drinks/new`, `POST /producers/new` — create drink / producer.
 - `POST /u/{username}/follow`, `POST /u/{username}/unfollow` — follow / unfollow (M4); follower and

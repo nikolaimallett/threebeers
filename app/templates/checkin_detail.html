@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+
+{% block title %}{% if checkin.deleted %}Check-in{% else %}{{ drink.name }}{% endif %} — threebeers{% endblock %}
+
+{% block content %}
+{% if checkin.deleted %}
+<h1>Check-in</h1>
+<p>This check-in was deleted.</p>
+{% else %}
+<h1><a href="/drinks/{{ drink.id }}">{{ drink.name }}</a></h1>
+
+<p>
+  {% if checkin_user %}
+  <a href="/u/{{ checkin_user.username }}">{{ checkin_user.display_name or checkin_user.username }}</a>
+  {% else %}
+  deleted user
+  {% endif %}
+  · {{ when }}
+</p>
+
+<ul>
+  {% if checkin.rating is not none %}<li>Rating: {{ checkin.rating | format_rating }}</li>{% endif %}
+  {% if checkin.venue %}<li>Venue: {{ checkin.venue }}</li>{% endif %}
+</ul>
+
+{% if checkin.note %}<p>{{ checkin.note }}</p>{% endif %}
+
+{% if is_owner %}
+<form class="inline" method="post" action="/checkins/{{ checkin.id }}/delete">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button type="submit" class="link-button danger">Delete</button>
+</form>
+{% endif %}
+{% endif %}
+{% endblock %}

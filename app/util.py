@@ -28,3 +28,8 @@ def to_iso(moment: datetime) -> str:
 
 def utcnow_iso() -> str:
     return to_iso(datetime.now(UTC))
+
+
+def format_timestamp(iso: str) -> str:
+    """Render a stored UTC timestamp for display: '2026-12-12 12:53 UTC'."""
+    return datetime.fromisoformat(iso).strftime("%Y-%m-%d %H:%M UTC")

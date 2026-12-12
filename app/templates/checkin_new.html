@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+
+{% block title %}Log a drink — threebeers{% endblock %}
+
+{% block content %}
+<h1>Log a drink</h1>
+
+<form class="stack" method="post" action="/checkins/new">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="drink_id" id="drink-id" value="{{ drink_id }}">
+
+  <label class="field">
+    <span>Drink</span>
+    <input type="text" name="drink_name" id="drink-search" value="{{ drink_name }}"
+           placeholder="Search the catalog" autocomplete="off" autofocus>
+    <div id="pick-results"></div>
+    {% if errors.drink %}<span class="error" role="alert">{{ errors.drink }}</span>{% endif %}
+    {% if create_drink_url %}
+    <small>Can't find it? <a href="{{ create_drink_url }}">Create this drink</a></small>
+    {% endif %}
+  </label>
+
+  <label class="field">
+    <span>Rating <small>(optional)</small></span>
+    <input type="number" name="rating" value="{{ rating }}"
+           step="0.5" min="0" max="5" inputmode="decimal">
+    {% if errors.rating %}<span class="error" role="alert">{{ errors.rating }}</span>{% endif %}
+  </label>
+
+  <label class="field">
+    <span>Note <small>(optional)</small></span>
+    <textarea name="note" rows="3">{{ note }}</textarea>
+  </label>
+
+  <label class="field">
+    <span>Venue <small>(optional)</small></span>
+    <input type="text" name="venue" value="{{ venue }}">
+  </label>
+
+  <button type="submit">Log it</button>
+</form>
+<script src="/static/js/checkin_picker.js" defer></script>
+{% endblock %}

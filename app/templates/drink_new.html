@@ -6,11 +6,12 @@
 <h1>Add a drink</h1>
 
 {% if duplicate %}
-<p>This already exists — <a href="/drinks/{{ duplicate.id }}">use it instead?</a></p>
+<p>This already exists — <a href="/checkins/new?drink_id={{ duplicate.id }}">use it instead?</a></p>
 {% endif %}
 
 <form class="stack" method="post" action="/drinks/new">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  {% if return_to %}<input type="hidden" name="return_to" value="{{ return_to }}">{% endif %}
 
   <label class="field">
     <span>Name</span>

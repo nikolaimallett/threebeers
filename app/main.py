@@ -15,11 +15,13 @@ from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.checkins import format_rating
 from app.config import ConfigError, get_settings
 from app.db import get_db, make_engine, make_session_factory
 from app.routers import auth
 from app.routers.admin import router as admin_router
 from app.routers.catalog import router as catalog_router
+from app.routers.checkins import router as checkins_router
 from app.routers.search import router as search_router
 from app.routers.settings import router as settings_router
 from app.security import (
@@ -77,6 +79,9 @@ def create_app() -> FastAPI:
     # Every template can call {{ csrf_token() }} for a fresh hidden form field;
     # the token is a stateless signature, so no request/session context needed.
     templates.env.globals["csrf_token"] = issue_csrf_token
+    # {{ checkin.rating | format_rating }}: stored half-step int -> displayed
+    # number (design.md §4).
+    templates.env.filters["format_rating"] = format_rating
 
     app.state.templates = templates
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -132,5 +137,6 @@ def create_app() -> FastAPI:
     app.include_router(settings_router)
     app.include_router(admin_router)
     app.include_router(catalog_router)
+    app.include_router(checkins_router)
     app.include_router(search_router)
     return app

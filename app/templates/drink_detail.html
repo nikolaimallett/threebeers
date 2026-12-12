@@ -17,4 +17,6 @@
 </ul>
 
 {% if drink.notes %}<p>{{ drink.notes }}</p>{% endif %}
+
+<p><a href="/checkins/new?drink_id={{ drink.id }}">Log a drink</a></p>
 {% endblock %}

@@ -32,6 +32,10 @@ router = APIRouter()
 # a producer picked. Anything else is ignored (no open-redirect surface).
 _RETURN_TO_DRINK_FORM = "/drinks/new"
 
+# The handoff the check-in form offers to drink creation ("create this
+# drink", flows.md: check-in): come back with the drink filled in.
+_RETURN_TO_CHECKIN_FORM = "/checkins/new"
+
 
 # --- producers ----------------------------------------------------------------
 
@@ -219,6 +223,7 @@ def _render_drink_form(
     abv: str = "",
     vintage: str = "",
     notes: str = "",
+    return_to: str = "",
     duplicate: Drink | None = None,
 ) -> Response:
     return request.app.state.templates.TemplateResponse(
@@ -236,17 +241,28 @@ def _render_drink_form(
             "abv": abv,
             "vintage": vintage,
             "notes": notes,
+            "return_to": return_to,
             "duplicate": duplicate,
         },
     )
 
 
 @router.get("/drinks/new")
-def drink_form(request: Request, db: Session = Depends(get_db), producer_id: str = ""):
+def drink_form(
+    request: Request,
+    db: Session = Depends(get_db),
+    producer_id: str = "",
+    name: str = "",
+    return_to: str = "",
+):
     user = get_current_user(request, db)
     if user is None:
         return RedirectResponse("/login?next=/drinks/new", status_code=303)
-    return _render_drink_form(request, user, db, producer_id=producer_id)
+    if return_to != _RETURN_TO_CHECKIN_FORM:
+        return_to = ""
+    return _render_drink_form(
+        request, user, db, producer_id=producer_id, name=name, return_to=return_to
+    )
 
 
 @router.post("/drinks/new")
@@ -260,6 +276,7 @@ def drink_create(
     abv: str = Form(""),
     vintage: str = Form(""),
     notes: str = Form(""),
+    return_to: str = Form(""),
     csrf_token: str = Form(""),
 ):
     if not verify_csrf_token(csrf_token):
@@ -268,6 +285,8 @@ def drink_create(
     user = get_current_user(request, db)
     if user is None:
         return RedirectResponse("/login?next=/drinks/new", status_code=303)
+    if return_to != _RETURN_TO_CHECKIN_FORM:
+        return_to = ""
 
     errors: dict[str, str] = {}
     if (error := validate_name(name)) is not None:
@@ -307,6 +326,7 @@ def drink_create(
         "abv": abv,
         "vintage": vintage,
         "notes": notes,
+        "return_to": return_to,
     }
     if errors:
         return _render_drink_form(request, user, db, errors=errors, **preserved)
@@ -333,6 +353,10 @@ def drink_create(
     )
     db.add(drink)
     db.commit()
+    if return_to:
+        # The check-in handoff: back to the check-in form with the drink
+        # filled in (flows.md: check-in — "create this drink").
+        return RedirectResponse(f"{return_to}?drink_id={drink.id}", status_code=303)
     return RedirectResponse(f"/drinks/{drink.id}", status_code=303)
 
 

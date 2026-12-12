@@ -262,7 +262,9 @@ def test_drink_create_duplicate_prompt(signed_up_client, db, extract_csrf, creat
     assert response.status_code == 200
     assert "use it instead?" in response.text
     existing = db.scalar(select(Drink))
-    assert f"/drinks/{existing.id}" in response.text
+    # The prompt jumps to the check-in form with the drink filled in
+    # (flows.md: create drink — "jump straight to check-in").
+    assert f"/checkins/new?drink_id={existing.id}" in response.text
     assert db.scalar(select(func.count()).select_from(Drink)) == 1
 
 
@@ -477,6 +479,60 @@ def test_producer_return_to_garbage_ignored(signed_up_client, db, extract_csrf):
     )
     assert response.status_code == 303
     assert response.headers["location"].startswith("/producers/")
+
+
+# --- the check-in handoff (check-in slice) ------------------------------------------
+
+
+def test_drink_form_accepts_name_and_return_to(signed_up_client):
+    response = signed_up_client.get(
+        "/drinks/new", params={"name": "Handoff Beer", "return_to": "/checkins/new"}
+    )
+    assert response.status_code == 200
+    assert 'value="Handoff Beer"' in response.text
+    assert 'name="return_to" value="/checkins/new"' in response.text
+
+
+def test_drink_form_return_to_garbage_ignored(signed_up_client):
+    response = signed_up_client.get("/drinks/new", params={"return_to": "http://evil.example"})
+    assert 'name="return_to"' not in response.text
+
+
+def test_drink_create_return_to_checkin(signed_up_client, db, extract_csrf, create_producer):
+    producer = create_producer()
+    html = signed_up_client.get("/drinks/new?return_to=/checkins/new").text
+    response = signed_up_client.post(
+        "/drinks/new",
+        data={
+            "name": "Handoff Beer",
+            "producer_id": producer.id,
+            "category": "beer",
+            "return_to": "/checkins/new",
+            "csrf_token": extract_csrf(html),
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    drink = db.scalar(select(Drink))
+    assert response.headers["location"] == f"/checkins/new?drink_id={drink.id}"
+
+
+def test_drink_detail_offers_log_a_drink(signed_up_client, db, extract_csrf, create_producer):
+    producer = create_producer()
+    html = signed_up_client.get("/drinks/new").text
+    signed_up_client.post(
+        "/drinks/new",
+        data={
+            "name": "Test Beer",
+            "producer_id": producer.id,
+            "category": "beer",
+            "csrf_token": extract_csrf(html),
+        },
+        follow_redirects=False,
+    )
+    drink = db.scalar(select(Drink))
+    page = signed_up_client.get(f"/drinks/{drink.id}")
+    assert f"/checkins/new?drink_id={drink.id}" in page.text
 
 
 # --- the centralized dedupe routine -------------------------------------------
