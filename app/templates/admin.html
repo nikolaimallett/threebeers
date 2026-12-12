@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+
+{% block title %}Admin — threebeers{% endblock %}
+
+{% block content %}
+<h1>Admin</h1>
+
+{% if banner %}<p class="success" role="status">{{ banner }}</p>{% endif %}
+{% if errors.password %}<p class="error" role="alert">{{ errors.password }}</p>{% endif %}
+
+<table class="admin-users">
+  <thead>
+    <tr>
+      <th>Username</th>
+      <th>Display name</th>
+      <th>Created</th>
+      <th>Role</th>
+      <th>Actions</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in users %}
+    <tr>
+      <td>{{ row.username }}</td>
+      <td>{{ row.display_name or "" }}</td>
+      <td>{{ row.created_at[:10] }}</td>
+      <td>{% if row.is_admin %}admin{% else %}user{% endif %}</td>
+      <td class="actions">
+        {% if not row.is_admin %}
+        <form class="inline" method="post" action="/admin/users/{{ row.id }}/promote">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="link-button">Make admin</button>
+        </form>
+        {% endif %}
+        <form class="inline" method="post" action="/admin/users/{{ row.id }}/password">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="password" name="new_password" placeholder="New password"
+                 minlength="8" required>
+          <button type="submit">Reset</button>
+        </form>
+        {% if row.id != user.id %}
+        <a class="danger" href="/admin/users/{{ row.id }}/delete">Delete</a>
+        {% else %}
+        <span class="muted">(you)</span>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

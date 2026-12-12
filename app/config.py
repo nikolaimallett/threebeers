@@ -21,6 +21,7 @@ class Settings:
     db_path: str
     base_url: str | None
     signup_open: bool
+    admin_user: str | None
 
     @property
     def secure_cookies(self) -> bool:
@@ -35,6 +36,13 @@ def _signup_open(raw: str | None) -> bool:
     return raw.strip().lower() not in _FALSY_VALUES
 
 
+def _normalized(raw: str | None) -> str | None:
+    """Usernames are stored lowercased (design.md §4): normalize before
+    comparing."""
+    value = (raw or "").strip().lower()
+    return value or None
+
+
 @lru_cache
 def get_settings() -> Settings:
     return Settings(
@@ -42,4 +50,5 @@ def get_settings() -> Settings:
         db_path=os.environ.get("THREEBEERS_DB_PATH", DEFAULT_DB_PATH),
         base_url=os.environ.get("THREEBEERS_BASE_URL") or None,
         signup_open=_signup_open(os.environ.get("THREEBEERS_ALLOW_SIGNUP")),
+        admin_user=_normalized(os.environ.get("THREEBEERS_ADMIN_USER")),
     )

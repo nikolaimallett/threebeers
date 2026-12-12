@@ -218,6 +218,7 @@ account.**
 
 - `GET /admin` — user list (M1).
 - `POST /admin/users/{id}/password` — reset a user's password (M1).
+- `GET /admin/users/{id}/delete` — account-deletion confirmation page (M1).
 - `POST /admin/users/{id}/delete` — delete a user's account (M1). Removes the `users` and `sessions`
   rows; their check-ins are kept and render under a "deleted user" placeholder (no profile link).
 - `POST /admin/users/{id}/promote` — grant admin to a user (M1).
@@ -319,7 +320,9 @@ Single Dockerfile (python:3.12-slim base):
     on every state-changing request.
   - `THREEBEERS_DB_PATH` (optional) — SQLite file path; defaults to `./data/threebeers.db` (the Docker
     compose file sets `/data/threebeers.db`).
-  - `THREEBEERS_ADMIN_USER` (optional) — bootstraps the first admin by setting `is_admin`.
+  - `THREEBEERS_ADMIN_USER` (optional) — bootstraps the first admin by setting `is_admin`: on
+    startup an existing user with that username is made admin, and a signup with that username is
+    admin from the start. Additive and idempotent — it never demotes.
   - `THREEBEERS_BASE_URL` — the instance's public base URL, used to build absolute links.
   - `THREEBEERS_ALLOW_SIGNUP` (optional) — signup is open by default; set this only to close signup.
 - The snapshot is rebuilt lazily when stale (older than N writes or on request if missing); building

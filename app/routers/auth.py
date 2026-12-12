@@ -115,7 +115,9 @@ def signup_submit(
         username=normalized,
         password_hash=hash_password(password),
         display_name=display_name.strip() or None,
-        is_admin=0,  # the first signup is NOT an admin (flows.md: signup)
+        # The first signup is NOT an admin — unless it is the
+        # THREEBEERS_ADMIN_USER bootstrap name (design.md §7).
+        is_admin=1 if normalized == settings.admin_user else 0,
         created_at=utcnow_iso(),
     )
     db.add(user)

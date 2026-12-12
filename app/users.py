@@ -40,6 +40,18 @@ def username_taken(db: Session, normalized: str) -> bool:
     return db.scalar(select(User.id).where(User.username == normalized)) is not None
 
 
+def bootstrap_admin(db: Session, username: str | None) -> None:
+    """Make the user named by THREEBEERS_ADMIN_USER an admin (design.md §7).
+    Additive and idempotent — it never demotes, and a name that matches no
+    user is a no-op. Commits."""
+    if not username:
+        return
+    user = db.scalar(select(User).where(User.username == username))
+    if user is not None and not user.is_admin:
+        user.is_admin = 1
+        db.commit()
+
+
 def validate_password(raw: str) -> str | None:
     if not raw:
         return "Password is required."

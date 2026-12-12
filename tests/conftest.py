@@ -85,6 +85,34 @@ def existing_user(db):
 
 
 @pytest.fixture
+def admin_client(client, db, extract_csrf):
+    """An admin user ('root'), signed in."""
+    db.add(
+        User(
+            id=new_id(),
+            username="root",
+            password_hash=hash_password("password123"),
+            is_admin=1,
+            created_at=utcnow_iso(),
+        )
+    )
+    db.commit()
+    html = client.get("/login").text
+    response = client.post(
+        "/login",
+        data={
+            "username": "root",
+            "password": "password123",
+            "next": "",
+            "csrf_token": extract_csrf(html),
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    return client
+
+
+@pytest.fixture
 def log_in(client, extract_csrf):
     def _log_in(username: str, password: str, *, next: str = ""):
         html = client.get("/login").text

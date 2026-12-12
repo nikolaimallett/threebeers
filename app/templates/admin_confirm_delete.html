@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+
+{% block title %}Delete account — threebeers{% endblock %}
+
+{% block content %}
+<h1>Delete account</h1>
+
+<p>Delete <strong>{{ target.username }}</strong>'s account? This cannot be undone.</p>
+<p class="muted">Their check-ins are kept (once check-ins exist, they render
+under a "deleted user" placeholder).</p>
+
+{% if target.id == user.id %}
+<p class="error" role="alert">You cannot delete your own account.</p>
+{% else %}
+<form class="stack" method="post" action="/admin/users/{{ target.id }}/delete">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button type="submit" class="danger">Delete account</button>
+</form>
+{% endif %}
+
+<p><a href="/admin">Back to admin</a></p>
+{% endblock %}

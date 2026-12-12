@@ -3,6 +3,7 @@
 uvicorn app.main:create_app --factory
 """
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
@@ -13,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.config import ConfigError, get_settings
 from app.db import get_db, make_engine, make_session_factory
 from app.routers import auth
+from app.routers.admin import router as admin_router
 from app.routers.settings import router as settings_router
 from app.security import (
     SESSION_COOKIE_NAME,
@@ -21,6 +23,7 @@ from app.security import (
     issue_csrf_token,
     set_session_cookie,
 )
+from app.users import bootstrap_admin
 
 STATIC_DIR = Path(__file__).parent / "static"
 TEMPLATES_DIR = Path(__file__).parent / "templates"
@@ -33,7 +36,15 @@ def create_app() -> FastAPI:
             "THREEBEERS_SECRET_KEY is required: set it to a long random string (design.md §7)."
         )
 
-    app = FastAPI(title="threebeers")
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        # Bootstrap the first admin on startup (design.md §7). Migrations run
+        # before the server in production (§7), so the tables exist by now.
+        with app.state.session_factory() as db:
+            bootstrap_admin(db, settings.admin_user)
+        yield
+
+    app = FastAPI(title="threebeers", lifespan=lifespan)
     app.state.settings = settings
     app.state.engine = make_engine(settings)
     app.state.session_factory = make_session_factory(app.state.engine)
@@ -67,4 +78,5 @@ def create_app() -> FastAPI:
 
     app.include_router(auth.router)
     app.include_router(settings_router)
+    app.include_router(admin_router)
     return app

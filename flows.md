@@ -151,7 +151,7 @@ get a 403.
 
 **Features:**
 
-1. **User list** — all users (username · display name · created).
+1. **User list** — all users (username · display name · created · admin flag).
 2. **Reset password** — pick a user, set a new password (the user keeps their account).
 3. **Delete account** — pick a user, confirm, delete.
 
@@ -176,6 +176,12 @@ get a 403.
   (`POST /admin/users/{id}/promote`, `design.md` §5).
 - **Deleted accounts keep their check-ins, anonymized** — check-ins render under a "deleted user"
   placeholder with no profile link. History and drink stats survive. See [Privacy model](#privacy-model).
+- Promotion is additive — there is no demote in v1.
+- Deletion goes through a **confirmation page** (`GET /admin/users/{id}/delete`), and
+  **self-deletion is blocked** — an instance shouldn't lose its admin by accident.
+- Resetting a user's password **kills all of the target's sessions** — they log in again.
+- Actions redirect back to the user list with a confirmation banner
+  (`?saved=password|promote|delete`).
 
 ---
 
