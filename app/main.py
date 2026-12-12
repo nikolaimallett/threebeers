@@ -3,13 +3,16 @@
 uvicorn app.main:create_app --factory
 """
 
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.config import ConfigError, get_settings
 from app.db import get_db, make_engine, make_session_factory
@@ -28,6 +31,8 @@ from app.users import bootstrap_admin
 
 STATIC_DIR = Path(__file__).parent / "static"
 TEMPLATES_DIR = Path(__file__).parent / "templates"
+
+logger = logging.getLogger(__name__)
 
 
 def create_app() -> FastAPI:
@@ -70,6 +75,33 @@ def create_app() -> FastAPI:
             if get_session(db, session_id) is not None:
                 set_session_cookie(response, session_id, secure=settings.secure_cookies)
         return response
+
+    # Error rendering (flows.md: error & edge states): HTML pages get HTML,
+    # the JSON API (M3+) keeps machine-readable errors.
+    def _is_api(request: Request) -> bool:
+        return request.url.path.startswith("/api/")
+
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http_error(request: Request, exc: StarletteHTTPException):
+        if _is_api(request):
+            return JSONResponse(
+                {"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers
+            )
+        return templates.TemplateResponse(
+            request,
+            "error.html",
+            {"status_code": exc.status_code},
+            status_code=exc.status_code,
+        )
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected_error(request: Request, exc: Exception):
+        logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+        if _is_api(request):
+            return JSONResponse({"detail": "Internal server error."}, status_code=500)
+        return templates.TemplateResponse(
+            request, "error.html", {"status_code": 500}, status_code=500
+        )
 
     @app.get("/")
     def home(request: Request, db: Session = Depends(get_db)):
