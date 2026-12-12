@@ -283,8 +283,10 @@ account.**
   vendored SQLite-WASM binary, and a small `offline.html` fallback).
 - Navigations: stale-while-revalidate — serve cached copy if present, always revalidate in background.
   This gives "recently visited pages open offline" for free.
-- Never cache: `/api/*` POSTs, login pages. The snapshot GET may be cached by the SW opportunistically,
-  but the app must not depend on it.
+- A cached navigation is dropped when its background revalidation comes back bounced to login, so a
+  logged-out browser stops serving the previous session's pages.
+- Never cache: `/api/*` POSTs, the login and signup pages. The snapshot GET may be cached by the SW
+  opportunistically, but the app must not depend on it.
 
 ### Client storage (IndexedDB via the `idb` library; SQLite-WASM uses its own OPFS-backed database
 file, not IndexedDB)

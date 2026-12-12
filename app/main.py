@@ -100,6 +100,17 @@ def create_app() -> FastAPI:
             media_type="application/manifest+json",
         )
 
+    # The service worker lives at the root so it controls the whole site
+    # (design.md §6). The browser must revalidate it on every load: an
+    # updated sw.js is how shell updates land.
+    @app.get("/sw.js", include_in_schema=False)
+    def service_worker() -> FileResponse:
+        return FileResponse(
+            STATIC_DIR / "sw.js",
+            media_type="text/javascript",
+            headers={"Cache-Control": "no-cache"},
+        )
+
     @app.middleware("http")
     async def refresh_session_cookie(request: Request, call_next):
         """Sliding window: extend session expiry and refresh the cookie on

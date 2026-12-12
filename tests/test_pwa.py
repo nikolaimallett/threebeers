@@ -1,6 +1,8 @@
-"""PWA shell: the manifest and installability meta (design.md §8)."""
+"""PWA shell: the manifest and installability meta (design.md §8) and the
+service worker (design.md §6)."""
 
 import json
+import re
 
 
 def test_manifest_route(client):
@@ -31,3 +33,35 @@ def test_pages_wire_the_manifest(client):
     assert '<link rel="manifest" href="/manifest.webmanifest">' in html
     assert '<meta name="theme-color"' in html
     assert '<link rel="apple-touch-icon"' in html
+
+
+def test_service_worker_route(client):
+    response = client.get("/sw.js")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/javascript")
+    # An updated sw.js is how shell updates land: the browser must never
+    # serve a stale copy from its own cache.
+    assert response.headers["cache-control"] == "no-cache"
+
+
+def test_precached_urls_resolve(client):
+    """A precache entry that 404s fails the SW install atomically
+    (cache.addAll), so the list is checked against the running app."""
+    sw = client.get("/sw.js").text
+    block = sw.split("const PRECACHE = [", 1)[1].split("];", 1)[0]
+    urls = re.findall(r'"(/[^"]+)"', block)
+    assert "/manifest.webmanifest" in urls
+    assert "/static/offline.html" in urls
+    for url in urls:
+        assert client.get(url).status_code == 200
+
+
+def test_offline_page(client):
+    response = client.get("/static/offline.html")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+
+
+def test_pages_load_the_pwa_glue(client):
+    html = client.get("/login").text
+    assert '<script src="/static/js/pwa.js" defer></script>' in html
