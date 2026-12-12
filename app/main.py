@@ -11,6 +11,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -44,8 +45,18 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        # Bootstrap the first admin on startup (design.md §7). Migrations run
-        # before the server in production (§7), so the tables exist by now.
+        # Fail fast with a clear message when the schema is missing:
+        # migrations run before the server starts (§7), and a raw "no such
+        # table" OperationalError mid-request is baffling on first run.
+        expected = {"users", "sessions", "producers", "drinks", "checkins", "photos"}
+        missing = expected - set(inspect(app.state.engine).get_table_names())
+        if missing:
+            raise RuntimeError(
+                "The database is not migrated (missing tables: "
+                + ", ".join(sorted(missing))
+                + "). Run 'alembic upgrade head' before starting the server (design.md §7)."
+            )
+        # Bootstrap the first admin on startup (design.md §7).
         with app.state.session_factory() as db:
             bootstrap_admin(db, settings.admin_user)
         yield
