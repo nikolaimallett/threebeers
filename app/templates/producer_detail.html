@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+
+{% block title %}{{ producer.name }} — threebeers{% endblock %}
+
+{% block content %}
+<h1>{{ producer.name }}</h1>
+
+<p>
+  {{ producer.kind }}
+  {% if producer.location %} · {{ producer.location }}{% endif %}
+</p>
+
+{% if producer.notes %}<p>{{ producer.notes }}</p>{% endif %}
+
+<p><a href="/drinks/new?producer_id={{ producer.id }}">Add a drink</a></p>
+{% endblock %}

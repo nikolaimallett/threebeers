@@ -39,7 +39,9 @@ main {
   gap: 0.25rem;
 }
 
-.field input {
+.field input,
+.field select,
+.field textarea {
   font: inherit;
   padding: 0.5rem;
 }

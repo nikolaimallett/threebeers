@@ -19,7 +19,14 @@ def test_alembic_upgrade_and_downgrade(tmp_path, monkeypatch):
 
     engine = create_engine(f"sqlite:///{db_path}")
     inspector = inspect(engine)
-    assert {"users", "sessions"} <= set(inspector.get_table_names())
+    assert {
+        "users",
+        "sessions",
+        "producers",
+        "drinks",
+        "checkins",
+        "photos",
+    } <= set(inspector.get_table_names())
     assert {column["name"] for column in inspector.get_columns("users")} == {
         "id",
         "username",
@@ -34,7 +41,33 @@ def test_alembic_upgrade_and_downgrade(tmp_path, monkeypatch):
         "created_at",
         "expires_at",
     }
+    assert {column["name"] for column in inspector.get_columns("checkins")} == {
+        "id",
+        "user_id",
+        "drink_id",
+        "rating",
+        "note",
+        "venue",
+        "created_at",
+        "logged_at",
+        "deleted",
+    }
+
+    # The user-facing foreign keys that must NOT exist (account deletion keeps
+    # those rows; the ids dangle deliberately — design.md §4/§5):
+    assert [fk["constrained_columns"] for fk in inspector.get_foreign_keys("checkins")] == [
+        ["drink_id"]
+    ]
+    assert [fk["constrained_columns"] for fk in inspector.get_foreign_keys("producers")] == [
+        ["merged_into"]
+    ]
+    assert {tuple(fk["constrained_columns"]) for fk in inspector.get_foreign_keys("drinks")} == {
+        ("producer_id",),
+        ("merged_into",),
+    }
 
     command.downgrade(Config("alembic.ini"), "base")
     inspector = inspect(engine)
-    assert not {"users", "sessions"} & set(inspector.get_table_names())
+    assert not {"users", "sessions", "producers", "drinks", "checkins", "photos"} & set(
+        inspector.get_table_names()
+    )

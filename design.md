@@ -101,7 +101,8 @@ producers (                             -- brewery, winery, distillery, meadery,
   kind TEXT NOT NULL,                   -- brewery|cidery|winery|meadery|distillery|popmaker|other
   location TEXT,
   notes TEXT,
-  created_by TEXT NOT NULL REFERENCES users(id),
+  created_by TEXT NOT NULL,              -- no FK on purpose: catalog rows survive
+                                         -- account deletion (the id dangles; §5)
   created_at TEXT NOT NULL,
   merged_into TEXT REFERENCES producers(id),
   -- M5 provenance (additive; deferrable without rewriting the model):
@@ -123,7 +124,8 @@ drinks (
                                         -- free-form, not queried. Keep for non-identifying extras
                                         -- only so M5 provenance columns stay clean.
   notes TEXT,
-  created_by TEXT NOT NULL REFERENCES users(id),
+  created_by TEXT NOT NULL,              -- no FK on purpose: catalog rows survive
+                                         -- account deletion (the id dangles; §5)
   created_at TEXT NOT NULL,
   merged_into TEXT REFERENCES drinks(id),
   active INTEGER NOT NULL DEFAULT 1,    -- 0 = hidden/merged
@@ -140,7 +142,9 @@ drinks (
 
 checkins (
   id TEXT PRIMARY KEY,                  -- client-generated UUIDv7
-  user_id TEXT NOT NULL REFERENCES users(id),
+  user_id TEXT NOT NULL,                 -- no FK on purpose: deleting an account
+                                         -- keeps checkins; the id dangles and
+                                         -- renders as a "deleted user" (§5)
   drink_id TEXT NOT NULL REFERENCES drinks(id),
   rating INTEGER CHECK (rating BETWEEN 0 AND 10),
                                         -- half-steps: stored int is 2x the displayed rating
@@ -208,6 +212,7 @@ account.**
   (`POST /settings/profile`, `POST /settings/password`).
 - `POST /checkins/new` — check-in form submit (HTML; works with JS disabled). The PWA's offline batch
   path is `POST /api/checkins`.
+- `GET /producers/new`, `GET /drinks/new` — creation form pages (M1).
 - `POST /drinks/new`, `POST /producers/new` — create drink / producer.
 - `POST /u/{username}/follow`, `POST /u/{username}/unfollow` — follow / unfollow (M4); follower and
   following lists are login-only.

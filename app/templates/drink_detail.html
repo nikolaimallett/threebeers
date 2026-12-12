@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+
+{% block title %}{{ drink.name }} — threebeers{% endblock %}
+
+{% block content %}
+<h1>{{ drink.name }}</h1>
+
+<p>
+  {% if producer %}<a href="/producers/{{ producer.id }}">{{ producer.name }}</a> · {% endif %}
+  {{ drink.category }}
+  {% if drink.style %} · {{ drink.style }}{% endif %}
+</p>
+
+<ul>
+  {% if drink.abv is not none %}<li>ABV: {{ drink.abv }}</li>{% endif %}
+  {% if drink.vintage %}<li>Vintage: {{ drink.vintage }}</li>{% endif %}
+</ul>
+
+{% if drink.notes %}<p>{{ drink.notes }}</p>{% endif %}
+{% endblock %}

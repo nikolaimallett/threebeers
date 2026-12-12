@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+
+{% block title %}Add a drink — threebeers{% endblock %}
+
+{% block content %}
+<h1>Add a drink</h1>
+
+{% if duplicate %}
+<p>This already exists — <a href="/drinks/{{ duplicate.id }}">use it instead?</a></p>
+{% endif %}
+
+<form class="stack" method="post" action="/drinks/new">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+  <label class="field">
+    <span>Name</span>
+    <input type="text" name="name" value="{{ name }}" required maxlength="128" autofocus>
+    {% if errors.name %}<span class="error" role="alert">{{ errors.name }}</span>{% endif %}
+  </label>
+
+  <label class="field">
+    <span>Producer</span>
+    <select name="producer_id" required>
+      <option value="">— pick a producer —</option>
+      {% for p in producers %}
+      <option value="{{ p.id }}" {% if p.id == producer_id %}selected{% endif %}>{{ p.name }}</option>
+      {% endfor %}
+    </select>
+    {% if errors.producer_id %}<span class="error" role="alert">{{ errors.producer_id }}</span>{% endif %}
+    <small>Can't find yours? <a href="/producers/new?return_to=/drinks/new">Create a new producer</a></small>
+  </label>
+
+  <label class="field">
+    <span>Category</span>
+    <select name="category" required>
+      {% for c in categories %}
+      <option value="{{ c }}" {% if c == category %}selected{% endif %}>{{ c }}</option>
+      {% endfor %}
+    </select>
+    {% if errors.category %}<span class="error" role="alert">{{ errors.category }}</span>{% endif %}
+  </label>
+
+  <label class="field">
+    <span>Style <small>(optional)</small></span>
+    <input type="text" name="style" value="{{ style }}">
+  </label>
+
+  <label class="field">
+    <span>ABV % <small>(optional)</small></span>
+    <input type="text" name="abv" value="{{ abv }}" inputmode="decimal">
+    {% if errors.abv %}<span class="error" role="alert">{{ errors.abv }}</span>{% endif %}
+  </label>
+
+  <label class="field">
+    <span>Vintage <small>(optional)</small></span>
+    <input type="text" name="vintage" value="{{ vintage }}" inputmode="numeric">
+    {% if errors.vintage %}<span class="error" role="alert">{{ errors.vintage }}</span>{% endif %}
+  </label>
+
+  <label class="field">
+    <span>Notes <small>(optional)</small></span>
+    <textarea name="notes" rows="3">{{ notes }}</textarea>
+  </label>
+
+  <button type="submit">Create drink</button>
+</form>
+{% endblock %}

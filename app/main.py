@@ -15,6 +15,7 @@ from app.config import ConfigError, get_settings
 from app.db import get_db, make_engine, make_session_factory
 from app.routers import auth
 from app.routers.admin import router as admin_router
+from app.routers.catalog import router as catalog_router
 from app.routers.settings import router as settings_router
 from app.security import (
     SESSION_COOKIE_NAME,
@@ -79,4 +80,5 @@ def create_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(settings_router)
     app.include_router(admin_router)
+    app.include_router(catalog_router)
     return app

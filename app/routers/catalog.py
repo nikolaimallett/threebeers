@@ -1,0 +1,301 @@
+"""Catalog routes (M1): create + view producers and drinks.
+
+Index entry points ("add a drink" from the drinks index, search, etc.) and
+the drink/producer list on detail pages land with the search slice; the
+check-in jump from the drink dedupe prompt lands with the check-in slice.
+"""
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
+from fastapi.responses import RedirectResponse
+from sqlalchemy.orm import Session
+
+from app.catalog import (
+    CATEGORIES,
+    PRODUCER_KINDS,
+    find_duplicate_drink,
+    find_duplicate_producer,
+    live_producers,
+    normalize_name,
+    validate_category,
+    validate_kind,
+    validate_name,
+)
+from app.db import get_db
+from app.models import Drink, Producer
+from app.security import get_current_user, verify_csrf_token
+from app.util import new_id, utcnow_iso
+
+router = APIRouter()
+
+# The only handoff the drink form offers to producer creation: come back with
+# a producer picked. Anything else is ignored (no open-redirect surface).
+_RETURN_TO_DRINK_FORM = "/drinks/new"
+
+
+# --- producers ----------------------------------------------------------------
+
+
+def _render_producer_form(
+    request: Request,
+    user,
+    *,
+    errors: dict[str, str] | None = None,
+    name: str = "",
+    kind: str = "",
+    location: str = "",
+    notes: str = "",
+    return_to: str = "",
+    duplicate: Producer | None = None,
+) -> Response:
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "producer_new.html",
+        {
+            "user": user,
+            "errors": errors or {},
+            "name": name,
+            "kind": kind,
+            "location": location,
+            "notes": notes,
+            "return_to": return_to,
+            "duplicate": duplicate,
+            "kinds": PRODUCER_KINDS,
+        },
+    )
+
+
+@router.get("/producers/new")
+def producer_form(request: Request, db: Session = Depends(get_db), return_to: str = ""):
+    user = get_current_user(request, db)
+    if user is None:
+        return RedirectResponse("/login?next=/producers/new", status_code=303)
+    if return_to != _RETURN_TO_DRINK_FORM:
+        return_to = ""
+    return _render_producer_form(request, user, return_to=return_to)
+
+
+@router.post("/producers/new")
+def producer_create(
+    request: Request,
+    db: Session = Depends(get_db),
+    name: str = Form(""),
+    kind: str = Form(""),
+    location: str = Form(""),
+    notes: str = Form(""),
+    return_to: str = Form(""),
+    csrf_token: str = Form(""),
+):
+    if not verify_csrf_token(csrf_token):
+        raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
+
+    user = get_current_user(request, db)
+    if user is None:
+        return RedirectResponse("/login?next=/producers/new", status_code=303)
+    if return_to != _RETURN_TO_DRINK_FORM:
+        return_to = ""
+
+    errors: dict[str, str] = {}
+    if (error := validate_name(name)) is not None:
+        errors["name"] = error
+    if (error := validate_kind(kind)) is not None:
+        errors["kind"] = error
+
+    if errors:
+        return _render_producer_form(
+            request,
+            user,
+            errors=errors,
+            name=name,
+            kind=kind,
+            location=location,
+            notes=notes,
+            return_to=return_to,
+        )
+
+    normalized = normalize_name(name)
+    duplicate = find_duplicate_producer(db, normalized)
+    if duplicate is not None:
+        # Dedupe intent: one producer per normalized name — creation is
+        # blocked, the existing row is offered instead.
+        return _render_producer_form(
+            request,
+            user,
+            name=name,
+            kind=kind,
+            location=location,
+            notes=notes,
+            return_to=return_to,
+            duplicate=duplicate,
+        )
+
+    producer = Producer(
+        id=new_id(),
+        name=name.strip(),
+        name_norm=normalized,
+        kind=kind,
+        location=location.strip() or None,
+        notes=notes.strip() or None,
+        created_by=user.id,
+        created_at=utcnow_iso(),
+    )
+    db.add(producer)
+    db.commit()
+
+    if return_to:
+        return RedirectResponse(f"/drinks/new?producer_id={producer.id}", status_code=303)
+    return RedirectResponse(f"/producers/{producer.id}", status_code=303)
+
+
+@router.get("/producers/{producer_id}")
+def producer_detail(request: Request, producer_id: str, db: Session = Depends(get_db)):
+    producer = db.get(Producer, producer_id)
+    if producer is None:
+        raise HTTPException(status_code=404)
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "producer_detail.html",
+        {"user": get_current_user(request, db), "producer": producer},
+    )
+
+
+# --- drinks -------------------------------------------------------------------
+
+
+def _render_drink_form(
+    request: Request,
+    user,
+    db: Session,
+    *,
+    errors: dict[str, str] | None = None,
+    name: str = "",
+    producer_id: str = "",
+    category: str = "",
+    style: str = "",
+    abv: str = "",
+    vintage: str = "",
+    notes: str = "",
+    duplicate: Drink | None = None,
+) -> Response:
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "drink_new.html",
+        {
+            "user": user,
+            "errors": errors or {},
+            "name": name,
+            "producers": live_producers(db),
+            "producer_id": producer_id,
+            "categories": CATEGORIES,
+            "category": category,
+            "style": style,
+            "abv": abv,
+            "vintage": vintage,
+            "notes": notes,
+            "duplicate": duplicate,
+        },
+    )
+
+
+@router.get("/drinks/new")
+def drink_form(request: Request, db: Session = Depends(get_db), producer_id: str = ""):
+    user = get_current_user(request, db)
+    if user is None:
+        return RedirectResponse("/login?next=/drinks/new", status_code=303)
+    return _render_drink_form(request, user, db, producer_id=producer_id)
+
+
+@router.post("/drinks/new")
+def drink_create(
+    request: Request,
+    db: Session = Depends(get_db),
+    name: str = Form(""),
+    producer_id: str = Form(""),
+    category: str = Form(""),
+    style: str = Form(""),
+    abv: str = Form(""),
+    vintage: str = Form(""),
+    notes: str = Form(""),
+    csrf_token: str = Form(""),
+):
+    if not verify_csrf_token(csrf_token):
+        raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
+
+    user = get_current_user(request, db)
+    if user is None:
+        return RedirectResponse("/login?next=/drinks/new", status_code=303)
+
+    errors: dict[str, str] = {}
+    if (error := validate_name(name)) is not None:
+        errors["name"] = error
+    if (error := validate_category(category)) is not None:
+        errors["category"] = error
+
+    producer = db.get(Producer, producer_id) if producer_id else None
+    if producer is None or producer.merged_into is not None:
+        errors["producer_id"] = "Pick a producer."
+
+    abv_value: float | None = None
+    if abv.strip():
+        try:
+            abv_value = float(abv)
+        except ValueError:
+            errors["abv"] = "ABV must be a number."
+
+    vintage_value: int | None = None
+    if vintage.strip():
+        try:
+            vintage_value = int(vintage)
+        except ValueError:
+            errors["vintage"] = "Vintage must be a whole number."
+
+    preserved = {
+        "name": name,
+        "producer_id": producer_id,
+        "category": category,
+        "style": style,
+        "abv": abv,
+        "vintage": vintage,
+        "notes": notes,
+    }
+    if errors:
+        return _render_drink_form(request, user, db, errors=errors, **preserved)
+
+    normalized = normalize_name(name)
+    duplicate = find_duplicate_drink(db, producer.id, normalized)
+    if duplicate is not None:
+        # Dedupe intent: one active drink per (producer, name_norm) —
+        # creation is blocked, the existing row is offered instead.
+        return _render_drink_form(request, user, db, duplicate=duplicate, **preserved)
+
+    drink = Drink(
+        id=new_id(),
+        name=name.strip(),
+        name_norm=normalized,
+        producer_id=producer.id,
+        category=category,
+        style=style.strip() or None,
+        abv=abv_value,
+        vintage=vintage_value,
+        notes=notes.strip() or None,
+        created_by=user.id,
+        created_at=utcnow_iso(),
+    )
+    db.add(drink)
+    db.commit()
+    return RedirectResponse(f"/drinks/{drink.id}", status_code=303)
+
+
+@router.get("/drinks/{drink_id}")
+def drink_detail(request: Request, drink_id: str, db: Session = Depends(get_db)):
+    drink = db.get(Drink, drink_id)
+    if drink is None:
+        raise HTTPException(status_code=404)
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "drink_detail.html",
+        {
+            "user": get_current_user(request, db),
+            "drink": drink,
+            "producer": db.get(Producer, drink.producer_id),
+        },
+    )
