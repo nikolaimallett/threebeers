@@ -6,7 +6,9 @@ call the same routine and the M5 barcode criterion is a one-place change
 (design.md §4, flows.md: create drink / create producer).
 """
 
+import math
 import re
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -26,6 +28,15 @@ PRODUCER_KINDS = (
 
 # Recorded decision: the docs specify no name cap; 128 keeps rows sane.
 NAME_MAX_LENGTH = 128
+
+# Recorded decisions (flows.md specifies no bounds): ABV is a percentage —
+# 0.0 is valid (non-alcoholic), and the cap sits above the strongest
+# commercial spirits (absinthe, ~89%) so real products fit while typo-scale
+# values (550 for 55.0) are caught. A vintage is a year: plausible vintages
+# do not predate the year 1000, and a release at most one year ahead exists
+# (wine futures).
+ABV_MAX = 100.0
+VINTAGE_MIN = 1000
 
 _PUNCTUATION = re.compile(r"[^\w\s]", re.UNICODE)
 
@@ -87,4 +98,26 @@ def validate_category(raw: str) -> str | None:
 def validate_kind(raw: str) -> str | None:
     if raw not in PRODUCER_KINDS:
         return "Pick a kind."
+    return None
+
+
+def validate_abv(abv: float) -> str | None:
+    """Return an error message, or None when valid. NaN is rejected outright:
+    every comparison with it is False, so range checks alone miss it."""
+    if math.isnan(abv):
+        return "ABV must be a number."
+    if abv < 0:
+        return "ABV cannot be negative."
+    if abv > ABV_MAX:
+        return f"ABV must be at most {ABV_MAX:g}%."
+    return None
+
+
+def validate_vintage(vintage: int) -> str | None:
+    """Return an error message, or None when valid."""
+    latest = datetime.now(UTC).year + 1
+    if vintage < VINTAGE_MIN:
+        return f"Vintage must be {VINTAGE_MIN} or later."
+    if vintage > latest:
+        return f"Vintage must be at most {latest}."
     return None

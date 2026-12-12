@@ -16,9 +16,11 @@ from app.catalog import (
     find_duplicate_producer,
     live_producers,
     normalize_name,
+    validate_abv,
     validate_category,
     validate_kind,
     validate_name,
+    validate_vintage,
 )
 from app.db import get_db
 from app.models import Drink, Producer
@@ -240,6 +242,9 @@ def drink_create(
             abv_value = float(abv)
         except ValueError:
             errors["abv"] = "ABV must be a number."
+        else:
+            if (error := validate_abv(abv_value)) is not None:
+                errors["abv"] = error
 
     vintage_value: int | None = None
     if vintage.strip():
@@ -247,6 +252,9 @@ def drink_create(
             vintage_value = int(vintage)
         except ValueError:
             errors["vintage"] = "Vintage must be a whole number."
+        else:
+            if (error := validate_vintage(vintage_value)) is not None:
+                errors["vintage"] = error
 
     preserved = {
         "name": name,

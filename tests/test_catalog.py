@@ -1,8 +1,17 @@
+from datetime import UTC, datetime
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
-from app.catalog import find_duplicate_drink, find_duplicate_producer, normalize_name
+from app.catalog import (
+    VINTAGE_MIN,
+    find_duplicate_drink,
+    find_duplicate_producer,
+    normalize_name,
+    validate_abv,
+    validate_vintage,
+)
 from app.models import Drink, Producer, User
 
 
@@ -339,6 +348,89 @@ def test_drink_create_csrf_failure(signed_up_client, create_producer):
         data={"name": "Test Beer", "producer_id": producer.id, "category": "beer"},
     )
     assert response.status_code == 400
+
+
+# --- ABV / vintage bounds -------------------------------------------------------
+
+
+def test_validate_abv_bounds():
+    assert validate_abv(0.0) is None  # non-alcoholic is valid
+    assert validate_abv(5.5) is None
+    assert validate_abv(100.0) is None  # the cap is inclusive
+    assert validate_abv(-0.1) is not None
+    assert validate_abv(100.1) is not None
+    assert validate_abv(float("nan")) is not None  # comparisons miss it; the check catches it
+    assert validate_abv(float("inf")) is not None
+
+
+def test_validate_vintage_bounds():
+    year = datetime.now(UTC).year
+    assert validate_vintage(VINTAGE_MIN) is None
+    assert validate_vintage(year) is None
+    assert validate_vintage(year + 1) is None  # wine futures
+    assert validate_vintage(VINTAGE_MIN - 1) is not None
+    assert validate_vintage(year + 2) is not None
+
+
+def test_drink_create_abv_out_of_bounds(signed_up_client, db, extract_csrf, create_producer):
+    producer = create_producer()
+    html = signed_up_client.get("/drinks/new").text
+    response = signed_up_client.post(
+        "/drinks/new",
+        data={
+            "name": "Test Beer",
+            "producer_id": producer.id,
+            "category": "beer",
+            "abv": "-5",
+            "csrf_token": extract_csrf(html),
+        },
+    )
+    assert response.status_code == 200
+    assert "ABV cannot be negative." in response.text
+    assert 'value="-5"' in response.text  # form preserved
+    assert db.scalar(select(func.count()).select_from(Drink)) == 0
+
+
+def test_drink_create_vintage_out_of_bounds(signed_up_client, db, extract_csrf, create_producer):
+    producer = create_producer()
+    html = signed_up_client.get("/drinks/new").text
+    response = signed_up_client.post(
+        "/drinks/new",
+        data={
+            "name": "Test Wine",
+            "producer_id": producer.id,
+            "category": "wine",
+            "vintage": "999",
+            "csrf_token": extract_csrf(html),
+        },
+    )
+    assert response.status_code == 200
+    assert "Vintage must be 1000 or later." in response.text
+    assert db.scalar(select(func.count()).select_from(Drink)) == 0
+
+
+def test_drink_create_zero_abv_and_next_year_vintage_ok(
+    signed_up_client, db, extract_csrf, create_producer
+):
+    producer = create_producer()
+    year = datetime.now(UTC).year
+    html = signed_up_client.get("/drinks/new").text
+    response = signed_up_client.post(
+        "/drinks/new",
+        data={
+            "name": "Test Beer",
+            "producer_id": producer.id,
+            "category": "beer",
+            "abv": "0",
+            "vintage": str(year + 1),
+            "csrf_token": extract_csrf(html),
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    drink = db.scalar(select(Drink))
+    assert drink.abv == 0.0
+    assert drink.vintage == year + 1
 
 
 def test_drink_detail_404(signed_up_client):
