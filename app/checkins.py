@@ -1,5 +1,5 @@
-"""Check-in domain (design.md §4): rating conversion and the drink resolution
-the check-in form uses.
+"""Check-in domain (design.md §4): rating conversion, the drink resolution
+the check-in form uses, and check-in list entries.
 
 Rating: the API and UI speak 0-5 floats in 0.5 increments; storage doubles
 them to integers 0-10 (7 == 3.5). 0 is the valid floor ("didn't like it");
@@ -11,7 +11,7 @@ import math
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Checkin, Drink, User
+from app.models import Checkin, Drink, Photo, User
 from app.util import format_timestamp
 
 # Check-in lists (timeline, profile, drink detail) paginate at this size.
@@ -21,12 +21,23 @@ PAGE_SIZE = 20
 def checkin_entries(db: Session, checkins: list[Checkin]) -> list[dict]:
     """Render-ready entries for a check-in list: the row, its drink, its
     user (None when the account was deleted — the row renders as the
-    "deleted user" placeholder), and the formatted time."""
+    "deleted user" placeholder), its photos, and the formatted time."""
+    checkin_ids = [checkin.id for checkin in checkins]
+    photos_by_checkin: dict[str, list[Photo]] = {}
+    if checkin_ids:
+        photo_rows = db.scalars(
+            select(Photo)
+            .where(Photo.checkin_id.in_(checkin_ids))
+            .order_by(Photo.created_at, Photo.id)
+        )
+        for photo in photo_rows:
+            photos_by_checkin.setdefault(photo.checkin_id, []).append(photo)
     return [
         {
             "checkin": checkin,
             "drink": db.get(Drink, checkin.drink_id),
             "entry_user": db.get(User, checkin.user_id),
+            "photos": photos_by_checkin.get(checkin.id, []),
             "when": format_timestamp(checkin.created_at),
         }
         for checkin in checkins

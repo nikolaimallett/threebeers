@@ -5,7 +5,7 @@
 {% block content %}
 <h1>Log a drink</h1>
 
-<form class="stack" method="post" action="/checkins/new">
+<form class="stack" method="post" action="/checkins/new" enctype="multipart/form-data">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <input type="hidden" name="drink_id" id="drink-id" value="{{ drink_id }}">
 
@@ -35,6 +35,12 @@
   <label class="field">
     <span>Venue <small>(optional)</small></span>
     <input type="text" name="venue" value="{{ venue }}">
+  </label>
+
+  <label class="field">
+    <span>Photos <small>(optional)</small></span>
+    <input type="file" name="photos" accept="image/*" multiple>
+    {% if errors.photos %}<span class="error" role="alert">{{ errors.photos }}</span>{% endif %}
   </label>
 
   <button type="submit">Log it</button>

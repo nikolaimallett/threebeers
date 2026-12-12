@@ -206,6 +206,9 @@ account.**
   LIKE fallback. Results are capped at 100 per section.
 - `GET /checkins/pick?q=` — drink-picker results for the check-in form: the same search engine,
   drinks only, as a fragment (capped at 10).
+- `GET /photos/{checkin_id}/{photo_file}` — serves a stored photo or thumbnail. Ids are
+  unguessable (UUIDv7) and the pages embedding photos are login-gated, so the files carry no
+  session check of their own.
 
 **Session-authenticated:**
 

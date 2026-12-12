@@ -74,6 +74,10 @@ def create_app() -> FastAPI:
     app.state.settings = settings
     app.state.engine = make_engine(settings)
     app.state.session_factory = make_session_factory(app.state.engine)
+    # Photos live on the volume beside the database (design.md §7: the
+    # /data volume holds threebeers.db, photos/, snapshot/).
+    app.state.photos_dir = Path(settings.db_path).parent / "photos"
+    app.state.photos_dir.mkdir(parents=True, exist_ok=True)
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
     # Every template can call {{ csrf_token() }} for a fresh hidden form field;
