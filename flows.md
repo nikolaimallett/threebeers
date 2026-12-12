@@ -70,6 +70,11 @@ default (§7 `THREEBEERS_ALLOW_SIGNUP` can close it, but the default is open).
 
 **Exit:** logged in.
 
+**Notes:**
+
+- The bounce-back target (`next`) only accepts single-slash relative paths; absolute or
+  protocol-relative values fall back to `/` (open-redirect protection).
+
 ### Logout (M1)
 
 **Entry:** logout control in the nav → `POST /logout` (CSRF).
@@ -568,6 +573,7 @@ Consolidated catalog — flows reference this section instead of re-describing e
 | CSRF failure | Reject (400) |
 | Invalid login | "Invalid username or password" — never reveal which |
 | Session expired | Redirect to `/login` |
+| Logout without a session | Harmless redirect to `/login` |
 | Offline check-in | Queue + "queued — will sync when connected" banner |
 | Outbox item can't flush | Mark `stuck`, surface in UI, **never drop** |
 | Photo wrong format / too large | Inline error, form preserved |

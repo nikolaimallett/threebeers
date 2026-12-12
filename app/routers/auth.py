@@ -1,20 +1,22 @@
-"""Auth routes. This slice: signup with auto-login. Login/logout land in a
-later M1 slice."""
+"""Auth routes: signup, login, logout (M1)."""
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.models import User
 from app.security import (
+    SESSION_COOKIE_NAME,
     create_session,
+    destroy_session,
     get_current_user,
     hash_password,
-    issue_csrf_token,
     set_session_cookie,
     verify_csrf_token,
+    verify_password,
 )
 from app.users import (
     normalize_username,
@@ -27,6 +29,20 @@ from app.util import new_id, utcnow_iso
 
 router = APIRouter()
 
+# Verified against when no user matches, so response time does not reveal
+# which usernames exist (flows.md: never reveal which was wrong).
+_DUMMY_HASH = hash_password("timing-equalizer-not-a-real-password")
+
+_INVALID_CREDENTIALS = "Invalid username or password."
+
+
+def _safe_next(raw: str | None) -> str:
+    """Bounce-back targets must be single-slash relative paths; absolute URLs
+    and protocol-relative hosts are rejected (open-redirect protection)."""
+    if raw and raw.startswith("/") and not raw.startswith(("//", "/\\")):
+        return raw
+    return "/"
+
 
 def _render_signup(
     request: Request,
@@ -35,11 +51,11 @@ def _render_signup(
     username: str = "",
     display_name: str = "",
 ) -> Response:
+    # The CSRF token comes from the `csrf_token()` template global (main.py).
     return request.app.state.templates.TemplateResponse(
         request,
         "signup.html",
         {
-            "csrf_token": issue_csrf_token(),
             "errors": errors or {},
             "username": username,
             "display_name": display_name,
@@ -118,4 +134,74 @@ def signup_submit(
 
     response = RedirectResponse("/", status_code=303)
     set_session_cookie(response, session.id, secure=settings.secure_cookies)
+    return response
+
+
+@router.get("/login")
+def login_form(request: Request, db: Session = Depends(get_db)):
+    if get_current_user(request, db) is not None:
+        return RedirectResponse("/", status_code=303)
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "login.html",
+        {"next": _safe_next(request.query_params.get("next"))},
+    )
+
+
+@router.post("/login")
+def login_submit(
+    request: Request,
+    db: Session = Depends(get_db),
+    username: str = Form(""),
+    password: str = Form(""),
+    next: str = Form(""),
+    csrf_token: str = Form(""),
+):
+    if not verify_csrf_token(csrf_token):
+        raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
+
+    settings = request.app.state.settings
+    if get_current_user(request, db) is not None:
+        return RedirectResponse("/", status_code=303)
+
+    target = _safe_next(next)
+    normalized = normalize_username(username)
+    user = db.scalar(select(User).where(User.username == normalized)) if normalized else None
+    if user is None:
+        verify_password(password, _DUMMY_HASH)  # equalize timing
+        authenticated = False
+    else:
+        authenticated = verify_password(password, user.password_hash)
+
+    if not authenticated:
+        return request.app.state.templates.TemplateResponse(
+            request,
+            "login.html",
+            {"next": target, "username": username, "error": _INVALID_CREDENTIALS},
+        )
+
+    # Session-fixation protection: destroy any old session, issue a fresh one.
+    old_session_id = request.cookies.get(SESSION_COOKIE_NAME)
+    if old_session_id is not None:
+        destroy_session(db, old_session_id)
+    session = create_session(db, user.id)
+    db.commit()
+
+    response = RedirectResponse(target, status_code=303)
+    set_session_cookie(response, session.id, secure=settings.secure_cookies)
+    return response
+
+
+@router.post("/logout")
+def logout_submit(request: Request, db: Session = Depends(get_db), csrf_token: str = Form("")):
+    if not verify_csrf_token(csrf_token):
+        raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
+
+    session_id = request.cookies.get(SESSION_COOKIE_NAME)
+    if session_id is not None:
+        destroy_session(db, session_id)
+
+    # A logout with no valid session is a harmless redirect, not an error.
+    response = RedirectResponse("/login", status_code=303)
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
     return response

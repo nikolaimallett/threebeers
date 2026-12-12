@@ -52,6 +52,15 @@ def create_session(db: DbSession, user_id: str) -> Session:
     return session
 
 
+def destroy_session(db: DbSession, session_id: str) -> None:
+    """Delete a session row if it exists (logout, expired cleanup, fixation
+    protection). Commits."""
+    session = db.get(Session, session_id)
+    if session is not None:
+        db.delete(session)
+        db.commit()
+
+
 def get_session(db: DbSession, session_id: str) -> Session | None:
     """Look up a session and extend its expiry (30-day sliding window). Expired
     rows are deleted lazily when touched — no background task (flows.md)."""
@@ -59,8 +68,7 @@ def get_session(db: DbSession, session_id: str) -> Session | None:
     if session is None:
         return None
     if session.expires_at <= utcnow_iso():
-        db.delete(session)
-        db.commit()
+        destroy_session(db, session_id)
         return None
     session.expires_at = to_iso(datetime.now(UTC) + SESSION_LIFETIME)
     db.commit()

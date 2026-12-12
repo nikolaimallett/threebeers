@@ -6,7 +6,7 @@
 <h1>Create an account</h1>
 
 <form class="stack" method="post" action="/signup">
-  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
   <label class="field">
     <span>Username</span>
@@ -29,4 +29,6 @@
 
   <button type="submit">Sign up</button>
 </form>
+
+<p>Already have an account? <a href="/login">Log in</a></p>
 {% endblock %}

@@ -17,6 +17,7 @@ from app.security import (
     SESSION_COOKIE_NAME,
     get_current_user,
     get_session,
+    issue_csrf_token,
     set_session_cookie,
 )
 
@@ -35,7 +36,13 @@ def create_app() -> FastAPI:
     app.state.settings = settings
     app.state.engine = make_engine(settings)
     app.state.session_factory = make_session_factory(app.state.engine)
-    app.state.templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+    templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+    # Every template can call {{ csrf_token() }} for a fresh hidden form field;
+    # the token is a stateless signature, so no request/session context needed.
+    templates.env.globals["csrf_token"] = issue_csrf_token
+
+    app.state.templates = templates
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @app.middleware("http")

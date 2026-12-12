@@ -5,7 +5,9 @@ from fastapi.testclient import TestClient
 
 from app.config import get_settings
 from app.main import create_app
-from app.models import Base
+from app.models import Base, User
+from app.security import hash_password
+from app.util import new_id, utcnow_iso
 
 TEST_SECRET = "test-secret-key-0123456789abcdef"
 
@@ -65,3 +67,36 @@ def signed_up_client(client, extract_csrf):
     )
     assert response.status_code == 303
     return client
+
+
+@pytest.fixture
+def existing_user(db):
+    """A user that exists but has never logged in (no session)."""
+    user = User(
+        id=new_id(),
+        username="tester",
+        password_hash=hash_password("password123"),
+        is_admin=0,
+        created_at=utcnow_iso(),
+    )
+    db.add(user)
+    db.commit()
+    return user
+
+
+@pytest.fixture
+def log_in(client, extract_csrf):
+    def _log_in(username: str, password: str, *, next: str = ""):
+        html = client.get("/login").text
+        return client.post(
+            "/login",
+            data={
+                "username": username,
+                "password": password,
+                "next": next,
+                "csrf_token": extract_csrf(html),
+            },
+            follow_redirects=False,
+        )
+
+    return _log_in

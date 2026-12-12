@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+
+{% block title %}Log in — threebeers{% endblock %}
+
+{% block content %}
+<h1>Log in</h1>
+
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+
+<form class="stack" method="post" action="/login">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="next" value="{{ next }}">
+
+  <label class="field">
+    <span>Username</span>
+    <input type="text" name="username" value="{{ username }}" autocomplete="username"
+           required autofocus>
+  </label>
+
+  <label class="field">
+    <span>Password</span>
+    <input type="password" name="password" autocomplete="current-password" required>
+  </label>
+
+  <button type="submit">Log in</button>
+</form>
+
+<p>Don't have an account? <a href="/signup">Create an account</a></p>
+{% endblock %}
