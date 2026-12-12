@@ -328,7 +328,12 @@ Single Dockerfile (python:3.12-slim base):
   - `THREEBEERS_ADMIN_USER` (optional) — bootstraps the first admin by setting `is_admin`: on
     startup an existing user with that username is made admin, and a signup with that username is
     admin from the start. Additive and idempotent — it never demotes.
-  - `THREEBEERS_BASE_URL` — the instance's public base URL, used to build absolute links.
+  - `THREEBEERS_BASE_URL` — the instance's public base URL, used to build absolute links
+    and to decide the session cookie `Secure` flag. Instances behind a TLS-terminating
+    reverse proxy (Caddy, NGINX) must set it to the public https URL: the proxy forwards
+    plain HTTP to the app, but the browser sees HTTPS, so the flag works — the app cannot
+    infer the public scheme on its own. Unset → a startup warning; plain-HTTP local
+    development needs nothing.
   - `THREEBEERS_ALLOW_SIGNUP` (optional) — signup is open by default; set this only to close signup.
 - The snapshot is rebuilt lazily when stale (older than N writes or on request if missing); building
   it is a plain SQL export, no background workers needed.

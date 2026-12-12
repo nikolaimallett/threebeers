@@ -42,6 +42,12 @@ def create_app() -> FastAPI:
         raise ConfigError(
             "THREEBEERS_SECRET_KEY is required: set it to a long random string (design.md §7)."
         )
+    if not settings.base_url:
+        logger.warning(
+            "THREEBEERS_BASE_URL is not set: session cookies will not carry "
+            "the Secure flag. Set it to the instance's public URL (design.md "
+            "§7) — the https URL when TLS terminates at a reverse proxy."
+        )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
