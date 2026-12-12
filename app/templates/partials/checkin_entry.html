@@ -1,0 +1,14 @@
+<li>
+  {% if entry.entry_user %}
+  <a href="/u/{{ entry.entry_user.username }}">{{ entry.entry_user.display_name or entry.entry_user.username }}</a>
+  {% else %}
+  deleted user
+  {% endif %}
+  · <a href="/drinks/{{ entry.drink.id }}">{{ entry.drink.name }}</a>
+  {% if entry.checkin.rating is not none %} · {{ entry.checkin.rating | format_rating }}{% endif %}
+  {% if entry.checkin.venue %} · {{ entry.checkin.venue }}{% endif %}
+  · {{ entry.when }}
+  {% if entry.checkin.note %}
+  <br>{{ entry.checkin.note }}
+  {% endif %}
+</li>

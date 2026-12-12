@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+
+{% block title %}{{ profile_user.display_name or profile_user.username }} — threebeers{% endblock %}
+
+{% block content %}
+<h1>{{ profile_user.display_name or profile_user.username }}</h1>
+
+<p>
+  {{ profile_user.username }} · joined {{ joined }}
+</p>
+
+<p>
+  {{ checkin_count }} check-in{{ "s" if checkin_count != 1 else "" }}
+  · {{ drink_count }} unique drink{{ "s" if drink_count != 1 else "" }}
+</p>
+
+<div class="activity-wrap">
+  <table class="activity">
+    {% for week in grid %}
+    <tr>
+      {% for day in week %}
+      {% if day %}
+      <td class="l{{ day.level }}"{% if day.title %} title="{{ day.title }}"{% endif %}></td>
+      {% else %}
+      <td></td>
+      {% endif %}
+      {% endfor %}
+    </tr>
+    {% endfor %}
+  </table>
+</div>
+
+<section>
+  <h2>Check-ins</h2>
+
+  {% if entries %}
+  <ul class="checkin-list">
+    {% for entry in entries %}
+    {% include "partials/checkin_entry.html" %}
+    {% endfor %}
+  </ul>
+  {% if next_page %}
+  <p><a href="/u/{{ profile_user.username }}?page={{ next_page }}">Load more</a></p>
+  {% endif %}
+  {% else %}
+  <p>No check-ins yet.</p>
+  {% endif %}
+</section>
+
+<p><a href="/checkins/new">Log a drink</a></p>
+{% endblock %}

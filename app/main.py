@@ -24,6 +24,7 @@ from app.routers.catalog import router as catalog_router
 from app.routers.checkins import router as checkins_router
 from app.routers.search import router as search_router
 from app.routers.settings import router as settings_router
+from app.routers.users import router as users_router
 from app.security import (
     SESSION_COOKIE_NAME,
     get_current_user,
@@ -139,4 +140,5 @@ def create_app() -> FastAPI:
     app.include_router(catalog_router)
     app.include_router(checkins_router)
     app.include_router(search_router)
+    app.include_router(users_router)
     return app

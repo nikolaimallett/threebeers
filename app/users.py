@@ -1,11 +1,13 @@
-"""User input validation (flows.md: signup)."""
+"""User domain (flows.md: signup, profile): input validation, the admin
+bootstrap, and the profile stats + activity grid."""
 
 import re
+from datetime import date, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import User
+from app.models import Checkin, User
 
 USERNAME_MIN_LENGTH = 3
 USERNAME_MAX_LENGTH = 32
@@ -66,3 +68,91 @@ def validate_display_name(raw: str) -> str | None:
     if len(raw.strip()) > DISPLAY_NAME_MAX_LENGTH:
         return f"Display name must be at most {DISPLAY_NAME_MAX_LENGTH} characters."
     return None
+
+
+# --- profile (flows.md: profile) ------------------------------------------------------
+
+# The activity grid is plain HTML/CSS so pages work with JS disabled: one
+# column per week, one row per weekday, cells shaded by check-in count. The
+# window is the 52 weeks back from today (recorded decision: flows.md
+# specifies the grid, not its window); days are UTC — timestamps are UTC by
+# design.
+GRID_WEEKS = 52
+
+PAGE_SIZE = 20
+
+
+def profile_stats(db: Session, user_id: str) -> tuple[int, int]:
+    """(check-in count, unique drink count) over live check-ins — deleted
+    check-ins are tombstones and count nowhere (flows.md: drink stats
+    recalculate on delete)."""
+    checkin_count = db.scalar(
+        select(func.count())
+        .select_from(Checkin)
+        .where(Checkin.user_id == user_id, Checkin.deleted == 0)
+    )
+    drink_count = db.scalar(
+        select(func.count(func.distinct(Checkin.drink_id)))
+        .select_from(Checkin)
+        .where(Checkin.user_id == user_id, Checkin.deleted == 0)
+    )
+    return checkin_count or 0, drink_count or 0
+
+
+def activity_grid(db: Session, user_id: str) -> list[list[dict | None]]:
+    """Weeks of day cells, Monday-first, ending with the current week.
+    Each in-window cell is {"level": 0-3, "title": str | None}; days
+    outside the window are None placeholders."""
+    today = date.today()
+    start = today - timedelta(days=GRID_WEEKS * 7 - 1)
+    start -= timedelta(days=start.weekday())  # align to a Monday
+    end = today + timedelta(days=6 - today.weekday())  # through Sunday
+
+    counts = _checkin_counts(db, user_id, start, today)
+
+    weeks: list[list[dict | None]] = []
+    day = start
+    while day <= end:
+        week: list[dict | None] = []
+        for _ in range(7):
+            if day < start or day > today:
+                week.append(None)
+            else:
+                count = counts.get(day, 0)
+                week.append({"level": _level(count), "title": _title(day, count)})
+            day += timedelta(days=1)
+        weeks.append(week)
+    return weeks
+
+
+def _checkin_counts(db: Session, user_id: str, start: date, end: date) -> dict[date, int]:
+    """Check-ins per day. created_at is fixed-width ISO, so the date is
+    always its first 10 characters — no SQL date-parsing quirks."""
+    rows = db.execute(
+        select(func.substr(Checkin.created_at, 1, 10), func.count())
+        .where(
+            Checkin.user_id == user_id,
+            Checkin.deleted == 0,
+            func.substr(Checkin.created_at, 1, 10) >= start.isoformat(),
+            func.substr(Checkin.created_at, 1, 10) <= end.isoformat(),
+        )
+        .group_by(func.substr(Checkin.created_at, 1, 10))
+    )
+    return {date.fromisoformat(day): count for day, count in rows}
+
+
+def _level(count: int) -> int:
+    """Intensity buckets: 0 / 1-2 / 3-5 / 6+."""
+    if count <= 0:
+        return 0
+    if count <= 2:
+        return 1
+    if count <= 5:
+        return 2
+    return 3
+
+
+def _title(day: date, count: int) -> str | None:
+    if not count:
+        return None
+    return f"{day.isoformat()}: {count} check-in{'s' if count != 1 else ''}"

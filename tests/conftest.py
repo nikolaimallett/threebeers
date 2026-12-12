@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.config import get_settings
 from app.main import create_app
-from app.models import Base, User
+from app.models import Base, Drink, Producer, User
 from app.security import hash_password
 from app.util import new_id, utcnow_iso
 
@@ -128,3 +128,36 @@ def log_in(client, extract_csrf):
         )
 
     return _log_in
+
+
+@pytest.fixture
+def producer(db):
+    """A producer row that exists (created through the ORM)."""
+    row = Producer(
+        id=new_id(),
+        name="Test Brewery",
+        name_norm="test brewery",
+        kind="brewery",
+        created_by="seed",
+        created_at=utcnow_iso(),
+    )
+    db.add(row)
+    db.commit()
+    return row
+
+
+@pytest.fixture
+def drink(db, producer):
+    """A drink row that exists."""
+    row = Drink(
+        id=new_id(),
+        name="Test Beer",
+        name_norm="test beer",
+        producer_id=producer.id,
+        category="beer",
+        created_by="seed",
+        created_at=utcnow_iso(),
+    )
+    db.add(row)
+    db.commit()
+    return row

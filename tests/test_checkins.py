@@ -11,37 +11,6 @@ from app.security import hash_password
 from app.util import new_id, utcnow_iso
 
 
-@pytest.fixture
-def producer(db):
-    row = Producer(
-        id=new_id(),
-        name="Test Brewery",
-        name_norm="test brewery",
-        kind="brewery",
-        created_by="seed",
-        created_at=utcnow_iso(),
-    )
-    db.add(row)
-    db.commit()
-    return row
-
-
-@pytest.fixture
-def drink(db, producer):
-    row = Drink(
-        id=new_id(),
-        name="Test Beer",
-        name_norm="test beer",
-        producer_id=producer.id,
-        category="beer",
-        created_by="seed",
-        created_at=utcnow_iso(),
-    )
-    db.add(row)
-    db.commit()
-    return row
-
-
 def _make_checkin(db, drink, *, user_id="dangling-user", rating=None, deleted=0):
     checkin = Checkin(
         id=new_id(),

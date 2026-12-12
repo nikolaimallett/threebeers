@@ -165,3 +165,45 @@ button {
   border: 1px solid rgba(128, 128, 128, 0.3);
   padding: 0.5rem;
 }
+
+.activity-wrap {
+  overflow-x: auto;
+  margin-top: 1rem;
+}
+
+.activity {
+  border-collapse: separate;
+  border-spacing: 2px;
+}
+
+.activity td {
+  width: 0.625rem;
+  height: 0.625rem;
+  padding: 0;
+}
+
+.activity td.l0 {
+  background: rgba(128, 128, 128, 0.12);
+}
+
+.activity td.l1 {
+  background: rgba(128, 128, 128, 0.3);
+}
+
+.activity td.l2 {
+  background: rgba(128, 128, 128, 0.55);
+}
+
+.activity td.l3 {
+  background: rgba(128, 128, 128, 0.85);
+}
+
+.checkin-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.checkin-list li {
+  padding: 0.5rem 0;
+}
