@@ -75,7 +75,21 @@ def test_login_next_is_honored(client, db, existing_user, log_in):
     assert response.headers["location"] == "/drinks"
 
 
-@pytest.mark.parametrize("target", ["//evil.example", "http://evil.example", "/\\evil.example", ""])
+@pytest.mark.parametrize(
+    "target",
+    [
+        "//evil.example",
+        "http://evil.example",
+        "/\\evil.example",
+        "",
+        # Browsers strip TAB/LF/CR from redirect URLs, so these would resolve
+        # to protocol-relative hosts despite passing a prefix-only check.
+        "/\t/evil.example",
+        "/\n/evil.example",
+        "/\r/evil.example",
+        "/ evil.example",
+    ],
+)
 def test_login_next_rejects_unsafe_targets(client, db, existing_user, log_in, target):
     response = log_in("tester", "password123", next=target)
     assert response.status_code == 303

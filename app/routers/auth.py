@@ -37,11 +37,19 @@ _INVALID_CREDENTIALS = "Invalid username or password."
 
 
 def _safe_next(raw: str | None) -> str:
-    """Bounce-back targets must be single-slash relative paths; absolute URLs
-    and protocol-relative hosts are rejected (open-redirect protection)."""
-    if raw and raw.startswith("/") and not raw.startswith(("//", "/\\")):
-        return raw
-    return "/"
+    """Bounce-back targets must be single-slash relative paths; absolute URLs,
+    protocol-relative hosts, and targets carrying whitespace or control
+    characters are rejected (open-redirect protection). The last one matters
+    because browsers strip TAB/LF/CR when parsing redirect URLs, so a target
+    like "/<TAB>/evil.example" would resolve to protocol-relative
+    "//evil.example" despite passing a naive prefix check."""
+    if not raw or not raw.startswith("/"):
+        return "/"
+    if raw.startswith(("//", "/\\")):
+        return "/"
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        return "/"
+    return raw
 
 
 def _render_signup(
