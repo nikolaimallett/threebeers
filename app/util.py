@@ -33,3 +33,11 @@ def utcnow_iso() -> str:
 def format_timestamp(iso: str) -> str:
     """Render a stored UTC timestamp for display: '2026-12-12 12:53 UTC'."""
     return datetime.fromisoformat(iso).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def parse_page(raw: str) -> int:
+    """1-based page number from a query string; garbage falls back to 1."""
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return 1

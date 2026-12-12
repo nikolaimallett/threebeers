@@ -6,35 +6,7 @@ from datetime import date
 import pytest
 from sqlalchemy import select
 
-from app.models import Checkin, User
-from app.util import new_id, utcnow_iso
-
-
-def _seed_checkin(
-    db,
-    user_id,
-    drink,
-    *,
-    created_at=None,
-    rating=None,
-    note=None,
-    venue=None,
-    deleted=0,
-):
-    checkin = Checkin(
-        id=new_id(),
-        user_id=user_id,
-        drink_id=drink.id,
-        rating=rating,
-        note=note,
-        venue=venue,
-        created_at=created_at or utcnow_iso(),
-        logged_at=utcnow_iso(),
-        deleted=deleted,
-    )
-    db.add(checkin)
-    db.commit()
-    return checkin
+from app.models import User
 
 
 @pytest.fixture
@@ -84,12 +56,12 @@ def test_profile_displays_name(signed_up_client, db, tester):
     assert "<h1>Tester</h1>" in response.text
 
 
-def test_profile_stats_count_live_checkins(signed_up_client, db, tester, drink):
+def test_profile_stats_count_live_checkins(signed_up_client, db, tester, drink, seed_checkin):
     # Two live check-ins on the same drink + one deleted: the stats count
     # the live two and one unique drink (deleted rows count nowhere).
-    _seed_checkin(db, tester.id, drink)
-    _seed_checkin(db, tester.id, drink)
-    _seed_checkin(db, tester.id, drink, deleted=1)
+    seed_checkin(drink, user_id=tester.id)
+    seed_checkin(drink, user_id=tester.id)
+    seed_checkin(drink, user_id=tester.id, deleted=1)
     response = signed_up_client.get("/u/tester")
     assert "2 check-ins" in response.text
     assert "1 unique drink" in response.text
@@ -98,8 +70,8 @@ def test_profile_stats_count_live_checkins(signed_up_client, db, tester, drink):
 # --- history -------------------------------------------------------------------------
 
 
-def test_profile_entry_fields(signed_up_client, db, tester, drink):
-    _seed_checkin(db, tester.id, drink, rating=7, note="Tasty.", venue="Home")
+def test_profile_entry_fields(signed_up_client, db, tester, drink, seed_checkin):
+    seed_checkin(drink, user_id=tester.id, rating=7, note="Tasty.", venue="Home")
     response = signed_up_client.get("/u/tester")
     assert f"/drinks/{drink.id}" in response.text
     assert "/u/tester" in response.text  # the user link
@@ -108,20 +80,18 @@ def test_profile_entry_fields(signed_up_client, db, tester, drink):
     assert "Home" in response.text
 
 
-def test_profile_history_newest_first(signed_up_client, db, tester, drink):
+def test_profile_history_newest_first(signed_up_client, db, tester, drink, seed_checkin):
     # Markers are suffixes: "older" alone collides with the word
     # "placeholder" in the header search input.
-    _seed_checkin(
-        db,
-        tester.id,
+    seed_checkin(
         drink,
+        user_id=tester.id,
         created_at="2026-12-01T10:00:00.000000+00:00",
         note="older-note",
     )
-    _seed_checkin(
-        db,
-        tester.id,
+    seed_checkin(
         drink,
+        user_id=tester.id,
         created_at="2026-12-10T10:00:00.000000+00:00",
         note="newer-note",
     )
@@ -129,20 +99,19 @@ def test_profile_history_newest_first(signed_up_client, db, tester, drink):
     assert response.text.index("newer-note") < response.text.index("older-note")
 
 
-def test_profile_hides_deleted_from_history(signed_up_client, db, tester, drink):
-    _seed_checkin(db, tester.id, drink, note="live")
-    _seed_checkin(db, tester.id, drink, note="gone", deleted=1)
+def test_profile_hides_deleted_from_history(signed_up_client, db, tester, drink, seed_checkin):
+    seed_checkin(drink, user_id=tester.id, note="live")
+    seed_checkin(drink, user_id=tester.id, note="gone", deleted=1)
     response = signed_up_client.get("/u/tester")
     assert "live" in response.text
     assert "gone" not in response.text
 
 
-def test_profile_load_more(signed_up_client, db, tester, drink):
+def test_profile_load_more(signed_up_client, db, tester, drink, seed_checkin):
     for index in range(25):
-        _seed_checkin(
-            db,
-            tester.id,
+        seed_checkin(
             drink,
+            user_id=tester.id,
             created_at=f"2026-12-{index + 1:02d}T10:00:00.000000+00:00",
             note=f"note {index:02d}",
         )
@@ -158,8 +127,10 @@ def test_profile_load_more(signed_up_client, db, tester, drink):
     assert "?page=3" not in response.text  # no further pages
 
 
-def test_profile_page_garbage_falls_back_to_first(signed_up_client, db, tester, drink):
-    _seed_checkin(db, tester.id, drink, note="the one")
+def test_profile_page_garbage_falls_back_to_first(
+    signed_up_client, db, tester, drink, seed_checkin
+):
+    seed_checkin(drink, user_id=tester.id, note="the one")
     for page in ("abc", "0", "-2"):
         response = signed_up_client.get("/u/tester", params={"page": page})
         assert response.status_code == 200
@@ -169,16 +140,16 @@ def test_profile_page_garbage_falls_back_to_first(signed_up_client, db, tester, 
 # --- the activity grid ------------------------------------------------------------------
 
 
-def test_profile_grid_levels(signed_up_client, db, tester, drink):
-    _seed_checkin(db, tester.id, drink)  # one check-in today -> level 1
+def test_profile_grid_levels(signed_up_client, db, tester, drink, seed_checkin):
+    seed_checkin(drink, user_id=tester.id)  # one check-in today -> level 1
     response = signed_up_client.get("/u/tester")
     assert 'class="l1"' in response.text
     today = date.today().isoformat()
     assert f'title="{today}: 1 check-in"' in response.text
 
 
-def test_profile_grid_buckets(signed_up_client, db, tester, drink):
+def test_profile_grid_buckets(signed_up_client, db, tester, drink, seed_checkin):
     for _ in range(6):  # six check-ins today -> level 3 (6+)
-        _seed_checkin(db, tester.id, drink)
+        seed_checkin(drink, user_id=tester.id)
     response = signed_up_client.get("/u/tester")
     assert 'class="l3"' in response.text

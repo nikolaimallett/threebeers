@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+
+{% block title %}Timeline — threebeers{% endblock %}
+
+{% block content %}
+<h1>Timeline</h1>
+
+{% if entries %}
+<ul class="checkin-list">
+  {% for entry in entries %}
+  {% include "partials/checkin_entry.html" %}
+  {% endfor %}
+</ul>
+{% if next_page %}
+<p><a href="/?page={{ next_page }}">Load more</a></p>
+{% endif %}
+<p><a href="/checkins/new">Log a drink</a></p>
+{% else %}
+<p>Welcome, {{ user.display_name or user.username }}.</p>
+<p><a href="/checkins/new">Log your first drink.</a></p>
+{% endif %}
+{% endblock %}

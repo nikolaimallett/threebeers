@@ -18,5 +18,32 @@
 
 {% if drink.notes %}<p>{{ drink.notes }}</p>{% endif %}
 
+{% if checkin_count %}
+<p>
+  {{ checkin_count }} check-in{{ "s" if checkin_count != 1 else "" }}{% if avg_display %}
+  · {{ avg_display }} average{% endif %}
+</p>
+{% endif %}
+
+{% if user %}
+<section>
+  <h2>Check-ins</h2>
+  {% if entries %}
+  <ul class="checkin-list">
+    {% for entry in entries %}
+    {% include "partials/checkin_entry.html" %}
+    {% endfor %}
+  </ul>
+  {% if next_page %}
+  <p><a href="/drinks/{{ drink.id }}?page={{ next_page }}">Load more</a></p>
+  {% endif %}
+  {% else %}
+  <p>No check-ins yet.</p>
+  {% endif %}
+</section>
+{% else %}
+<p><a href="/login?next=/drinks/{{ drink.id }}">Log in</a> to see check-ins.</p>
+{% endif %}
+
 <p><a href="/checkins/new?drink_id={{ drink.id }}">Log a drink</a></p>
 {% endblock %}

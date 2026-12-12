@@ -11,23 +11,6 @@ from app.security import hash_password
 from app.util import new_id, utcnow_iso
 
 
-def _make_checkin(db, drink, *, user_id="dangling-user", rating=None, deleted=0):
-    checkin = Checkin(
-        id=new_id(),
-        user_id=user_id,
-        drink_id=drink.id,
-        rating=rating,
-        note=None,
-        venue=None,
-        created_at=utcnow_iso(),
-        logged_at=utcnow_iso(),
-        deleted=deleted,
-    )
-    db.add(checkin)
-    db.commit()
-    return checkin
-
-
 def _log_in(client, username, password, extract_csrf):
     html = client.get("/login").text
     response = client.post(
@@ -371,8 +354,8 @@ def test_checkin_pick_capped(client, db, producer):
 # --- check-in detail ---------------------------------------------------------------------
 
 
-def test_checkin_detail_requires_login(client, db, drink):
-    checkin = _make_checkin(db, drink)
+def test_checkin_detail_requires_login(client, drink, seed_checkin):
+    checkin = seed_checkin(drink)
     response = client.get(f"/checkins/{checkin.id}", follow_redirects=False)
     assert response.status_code == 303
     assert response.headers["location"] == f"/login?next=/checkins/{checkin.id}"
@@ -401,9 +384,9 @@ def test_checkin_detail_other_user_has_no_delete(
     assert "Delete" not in response.text
 
 
-def test_checkin_detail_deleted_user_placeholder(signed_up_client, db, drink):
+def test_checkin_detail_deleted_user_placeholder(signed_up_client, drink, seed_checkin):
     # Account deletion keeps check-ins; the id dangles (design.md §4/§5).
-    checkin = _make_checkin(db, drink)
+    checkin = seed_checkin(drink)
     response = signed_up_client.get(f"/checkins/{checkin.id}")
     assert response.status_code == 200
     assert "deleted user" in response.text
@@ -414,8 +397,8 @@ def test_checkin_detail_404(signed_up_client):
     assert signed_up_client.get("/checkins/nope").status_code == 404
 
 
-def test_checkin_detail_tombstone(signed_up_client, db, drink):
-    checkin = _make_checkin(db, drink, deleted=1)
+def test_checkin_detail_tombstone(signed_up_client, drink, seed_checkin):
+    checkin = seed_checkin(drink, deleted=1)
     response = signed_up_client.get(f"/checkins/{checkin.id}")
     assert response.status_code == 200
     assert "This check-in was deleted." in response.text
@@ -457,8 +440,8 @@ def test_checkin_delete_other_user_denied(signed_up_client, db, drink, second_us
     assert db.get(Checkin, checkin.id).deleted == 0
 
 
-def test_checkin_delete_requires_login(client, db, drink, extract_csrf):
-    checkin = _make_checkin(db, drink)
+def test_checkin_delete_requires_login(client, drink, extract_csrf, seed_checkin):
+    checkin = seed_checkin(drink)
     html = client.get("/login").text
     response = client.post(
         f"/checkins/{checkin.id}/delete",

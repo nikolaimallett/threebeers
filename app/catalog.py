@@ -1,5 +1,5 @@
 """Catalog domain (design.md §4): name normalization, the centralized dedupe
-routine, and category/kind validation.
+routine, category/kind validation, and the drink page's check-in stats.
 
 The dedupe checks live here — and ONLY here — so create/merge/sync/import all
 call the same routine and the M5 barcode criterion is a one-place change
@@ -10,10 +10,10 @@ import math
 import re
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import Drink, Producer
+from app.models import Checkin, Drink, Producer
 
 CATEGORIES = ("beer", "cider", "wine", "mead", "spirits", "pop")
 PRODUCER_KINDS = (
@@ -76,6 +76,29 @@ def find_duplicate_producer(db: Session, name_norm: str) -> Producer | None:
             Producer.merged_into.is_(None),
         )
     )
+
+
+# --- drink page stats ----------------------------------------------------------------
+
+
+def drink_checkin_stats(db: Session, drink_id: str) -> tuple[int, float | None]:
+    """(live check-in count, average displayed rating or None when no
+    check-in is rated). Deleted check-ins count nowhere (flows.md: drink
+    stats recalculate on delete)."""
+    checkin_count = db.scalar(
+        select(func.count())
+        .select_from(Checkin)
+        .where(Checkin.drink_id == drink_id, Checkin.deleted == 0)
+    )
+    avg_stored = db.scalar(
+        select(func.avg(Checkin.rating)).where(
+            Checkin.drink_id == drink_id,
+            Checkin.deleted == 0,
+            Checkin.rating.isnot(None),
+        )
+    )
+    avg = round(avg_stored / 2, 2) if avg_stored is not None else None
+    return checkin_count or 0, avg
 
 
 def validate_name(raw: str) -> str | None:

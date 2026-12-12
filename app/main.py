@@ -7,27 +7,26 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import inspect
-from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.checkins import format_rating
 from app.config import ConfigError, get_settings
-from app.db import get_db, make_engine, make_session_factory
+from app.db import make_engine, make_session_factory
 from app.routers import auth
 from app.routers.admin import router as admin_router
 from app.routers.catalog import router as catalog_router
 from app.routers.checkins import router as checkins_router
 from app.routers.search import router as search_router
 from app.routers.settings import router as settings_router
+from app.routers.timeline import router as timeline_router
 from app.routers.users import router as users_router
 from app.security import (
     SESSION_COOKIE_NAME,
-    get_current_user,
     get_session,
     issue_csrf_token,
     set_session_cookie,
@@ -128,17 +127,12 @@ def create_app() -> FastAPI:
             request, "error.html", {"status_code": 500}, status_code=500
         )
 
-    @app.get("/")
-    def home(request: Request, db: Session = Depends(get_db)):
-        # M1 stub: the timeline slice replaces this page.
-        user = get_current_user(request, db)
-        return request.app.state.templates.TemplateResponse(request, "index.html", {"user": user})
-
     app.include_router(auth.router)
     app.include_router(settings_router)
     app.include_router(admin_router)
     app.include_router(catalog_router)
     app.include_router(checkins_router)
     app.include_router(search_router)
+    app.include_router(timeline_router)
     app.include_router(users_router)
     return app

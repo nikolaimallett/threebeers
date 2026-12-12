@@ -535,6 +535,73 @@ def test_drink_detail_offers_log_a_drink(signed_up_client, db, extract_csrf, cre
     assert f"/checkins/new?drink_id={drink.id}" in page.text
 
 
+def test_drink_detail_stats_and_list(signed_up_client, db, drink, seed_checkin):
+    user = db.scalar(select(User))
+    seed_checkin(drink, user_id=user.id, rating=7, note="Tasty.", venue="Home")
+    seed_checkin(drink, user_id=user.id)
+    response = signed_up_client.get(f"/drinks/{drink.id}")
+    assert response.status_code == 200
+    assert "2 check-ins" in response.text
+    assert "3.5 average" in response.text
+    assert "Tasty." in response.text
+    assert "/u/tester" in response.text
+    # The entries omit the drink link on the drink's own page.
+    assert f"/drinks/{drink.id}" not in response.text
+
+
+def test_drink_detail_logged_out_sees_stats_and_login_note(client, drink, seed_checkin):
+    # flows.md: logged-out visitors see header + stats and a "log in to
+    # see check-ins" note (the privacy matrix gates the list). The check-in
+    # needs no account row: user_id dangles by design (design.md §4).
+    seed_checkin(drink, rating=7)
+    response = client.get(f"/drinks/{drink.id}")
+    assert response.status_code == 200
+    assert "1 check-in" in response.text
+    assert "3.5 average" in response.text
+    assert f'href="/login?next=/drinks/{drink.id}"' in response.text
+    assert "to see check-ins" in response.text
+    assert "/u/" not in response.text  # no entries
+
+
+def test_drink_detail_average_ignores_unrated_and_deleted(
+    signed_up_client, db, drink, seed_checkin
+):
+    user = db.scalar(select(User))
+    seed_checkin(drink, user_id=user.id, rating=9)  # 4.5
+    seed_checkin(drink, user_id=user.id, rating=7)  # 3.5
+    seed_checkin(drink, user_id=user.id)  # counted, not averaged
+    seed_checkin(drink, user_id=user.id, rating=5, deleted=1)  # nowhere
+    response = signed_up_client.get(f"/drinks/{drink.id}")
+    assert "3 check-ins" in response.text
+    assert "4 average" in response.text  # (4.5 + 3.5) / 2
+
+
+def test_drink_detail_no_checkins_empty_state(signed_up_client, drink):
+    response = signed_up_client.get(f"/drinks/{drink.id}")
+    assert response.status_code == 200
+    assert "No check-ins yet." in response.text
+    assert "0 check-ins" not in response.text  # no stats line
+
+
+def test_drink_detail_load_more(signed_up_client, db, drink, seed_checkin):
+    user = db.scalar(select(User))
+    for index in range(25):
+        seed_checkin(
+            drink,
+            user_id=user.id,
+            created_at=f"2026-12-{index + 1:02d}T10:00:00.000000+00:00",
+            note=f"note {index:02d}",
+        )
+    response = signed_up_client.get(f"/drinks/{drink.id}")
+    assert "note 24" in response.text
+    assert "note 04" not in response.text
+    assert "?page=2" in response.text
+
+    response = signed_up_client.get(f"/drinks/{drink.id}", params={"page": "2"})
+    assert "note 04" in response.text
+    assert "?page=3" not in response.text
+
+
 # --- the centralized dedupe routine -------------------------------------------
 
 

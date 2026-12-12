@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.catalog import (
     CATEGORIES,
     PRODUCER_KINDS,
+    drink_checkin_stats,
     find_duplicate_drink,
     find_duplicate_producer,
     live_producers,
@@ -21,10 +22,11 @@ from app.catalog import (
     validate_name,
     validate_vintage,
 )
+from app.checkins import PAGE_SIZE, checkin_entries
 from app.db import get_db
-from app.models import Drink, Producer
+from app.models import Checkin, Drink, Producer
 from app.security import get_current_user, verify_csrf_token
-from app.util import new_id, utcnow_iso
+from app.util import new_id, parse_page, utcnow_iso
 
 router = APIRouter()
 
@@ -361,16 +363,44 @@ def drink_create(
 
 
 @router.get("/drinks/{drink_id}")
-def drink_detail(request: Request, drink_id: str, db: Session = Depends(get_db)):
+def drink_detail(request: Request, drink_id: str, db: Session = Depends(get_db), page: str = ""):
     drink = db.get(Drink, drink_id)
     if drink is None:
         raise HTTPException(status_code=404)
+    user = get_current_user(request, db)
+    checkin_count, avg = drink_checkin_stats(db, drink_id)
+
+    entries: list[dict] = []
+    next_page: int | None = None
+    if user is not None:
+        # The check-in list is login-gated; the stats above are public
+        # (flows.md: drink detail — permission variant). Tombstoned
+        # check-ins are hidden from lists.
+        page_number = parse_page(page)
+        rows = list(
+            db.scalars(
+                select(Checkin)
+                .where(Checkin.drink_id == drink_id, Checkin.deleted == 0)
+                .order_by(Checkin.created_at.desc(), Checkin.id.desc())
+                .limit(PAGE_SIZE + 1)
+                .offset((page_number - 1) * PAGE_SIZE)
+            )
+        )
+        has_more = len(rows) > PAGE_SIZE
+        entries = checkin_entries(db, rows[:PAGE_SIZE])
+        next_page = page_number + 1 if has_more else None
+
     return request.app.state.templates.TemplateResponse(
         request,
         "drink_detail.html",
         {
-            "user": get_current_user(request, db),
+            "user": user,
             "drink": drink,
             "producer": db.get(Producer, drink.producer_id),
+            "checkin_count": checkin_count,
+            "avg_display": f"{avg:g}" if avg is not None else None,
+            "entries": entries,
+            "show_drink": False,
+            "next_page": next_page,
         },
     )

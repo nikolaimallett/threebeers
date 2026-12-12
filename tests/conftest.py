@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.config import get_settings
 from app.main import create_app
-from app.models import Base, Drink, Producer, User
+from app.models import Base, Checkin, Drink, Producer, User
 from app.security import hash_password
 from app.util import new_id, utcnow_iso
 
@@ -161,3 +161,36 @@ def drink(db, producer):
     db.add(row)
     db.commit()
     return row
+
+
+@pytest.fixture
+def seed_checkin(db):
+    """Factory: seed a check-in row. The default user_id dangles, so the row
+    renders as the "deleted user" placeholder (design.md §4/§5)."""
+
+    def _seed(
+        drink,
+        *,
+        user_id="dangling-user",
+        created_at=None,
+        rating=None,
+        note=None,
+        venue=None,
+        deleted=0,
+    ):
+        row = Checkin(
+            id=new_id(),
+            user_id=user_id,
+            drink_id=drink.id,
+            rating=rating,
+            note=note,
+            venue=venue,
+            created_at=created_at or utcnow_iso(),
+            logged_at=utcnow_iso(),
+            deleted=deleted,
+        )
+        db.add(row)
+        db.commit()
+        return row
+
+    return _seed

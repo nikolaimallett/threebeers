@@ -11,7 +11,26 @@ import math
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Drink
+from app.models import Checkin, Drink, User
+from app.util import format_timestamp
+
+# Check-in lists (timeline, profile, drink detail) paginate at this size.
+PAGE_SIZE = 20
+
+
+def checkin_entries(db: Session, checkins: list[Checkin]) -> list[dict]:
+    """Render-ready entries for a check-in list: the row, its drink, its
+    user (None when the account was deleted — the row renders as the
+    "deleted user" placeholder), and the formatted time."""
+    return [
+        {
+            "checkin": checkin,
+            "drink": db.get(Drink, checkin.drink_id),
+            "entry_user": db.get(User, checkin.user_id),
+            "when": format_timestamp(checkin.created_at),
+        }
+        for checkin in checkins
+    ]
 
 
 def validate_rating(rating: float) -> str | None:

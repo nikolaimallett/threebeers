@@ -79,8 +79,6 @@ def validate_display_name(raw: str) -> str | None:
 # design.
 GRID_WEEKS = 52
 
-PAGE_SIZE = 20
-
 
 def profile_stats(db: Session, user_id: str) -> tuple[int, int]:
     """(check-in count, unique drink count) over live check-ins — deleted
