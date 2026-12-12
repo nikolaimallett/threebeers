@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+
+{% block title %}Sign up — threebeers{% endblock %}
+
+{% block content %}
+<h1>Create an account</h1>
+
+<form class="stack" method="post" action="/signup">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+  <label class="field">
+    <span>Username</span>
+    <input type="text" name="username" value="{{ username }}" autocomplete="username"
+           required minlength="3" maxlength="32" autofocus>
+    {% if errors.username %}<span class="error" role="alert">{{ errors.username }}</span>{% endif %}
+  </label>
+
+  <label class="field">
+    <span>Password</span>
+    <input type="password" name="password" autocomplete="new-password" required minlength="8">
+    {% if errors.password %}<span class="error" role="alert">{{ errors.password }}</span>{% endif %}
+  </label>
+
+  <label class="field">
+    <span>Display name <small>(optional)</small></span>
+    <input type="text" name="display_name" value="{{ display_name }}" maxlength="64">
+    {% if errors.display_name %}<span class="error" role="alert">{{ errors.display_name }}</span>{% endif %}
+  </label>
+
+  <button type="submit">Sign up</button>
+</form>
+{% endblock %}

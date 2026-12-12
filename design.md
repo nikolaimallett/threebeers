@@ -28,13 +28,14 @@ without connectivity to the server.
 
 ### Server
 
-- Python 3.12+, FastAPI, Jinja2 templates.
+- Python 3.12+, FastAPI, Jinja2 templates, served by uvicorn.
 - SQLite as the database via SQLAlchemy 2.x (ORM) + Alembic (migrations). No Postgres. One container,
   one volume, one file.
-- Auth: session cookies, argon2 password hashing. No OAuth in v1. Sessions are stored server-side in a
-  `sessions` table (§4). All state-changing requests are CSRF-protected (§10).
+- Auth: session cookies, argon2 password hashing (`argon2-cffi`). No OAuth in v1. Sessions are stored
+  server-side in a `sessions` table (§4). All state-changing requests are CSRF-protected (§10).
 - HTML interactions: HTMX for partial page updates, Alpine.js for local UI state. No JS bundler, no
-  npm, no TypeScript. Static JS files only, served from `app/static/`.
+  npm, no TypeScript. Static JS files only, served from `app/static/`. Form POSTs are parsed with
+  `python-multipart`.
 - Photos: stored on the filesystem volume; thumbnails generated with Pillow. EXIF stripped on upload.
   HEIC/HEIF uploads are accepted and transcoded to JPEG server-side via `pillow-heif` (a Pillow
   plugin) before storing. Only the transcoded JPEG + thumbnail are kept; the original is discarded.
@@ -202,7 +203,7 @@ account.**
 - `GET /` — timeline. M1: self-only; M4: widened to followed users + self.
 - `GET /u/{username}` — profile with check-in history (login required).
 - `GET /checkins/{id}` — check-in detail (M1).
-- `GET /login`, `POST /login`, `POST /logout`, `GET /signup` — auth.
+- `GET /signup`, `POST /signup`, `GET /login`, `POST /login`, `POST /logout` — auth.
 - `GET /settings` — account settings (M1): edit display name, change password
   (`POST /settings/profile`, `POST /settings/password`).
 - `POST /checkins/new` — check-in form submit (HTML; works with JS disabled). The PWA's offline batch
@@ -313,7 +314,11 @@ Single Dockerfile (python:3.12-slim base):
 - Volume mount: `/data` containing `threebeers.db`, `photos/`, and `snapshot/` (generated snapshot
   cache).
 - Config via env:
-  - `THREEBEERS_SECRET_KEY` — signing key for session cookies and CSRF tokens.
+  - `THREEBEERS_SECRET_KEY` — signing key for session cookies and CSRF tokens. CSRF tokens are
+    stateless HMAC-SHA256 signatures over random nonces, rendered as hidden form fields and verified
+    on every state-changing request.
+  - `THREEBEERS_DB_PATH` (optional) — SQLite file path; defaults to `./data/threebeers.db` (the Docker
+    compose file sets `/data/threebeers.db`).
   - `THREEBEERS_ADMIN_USER` (optional) — bootstraps the first admin by setting `is_admin`.
   - `THREEBEERS_BASE_URL` — the instance's public base URL, used to build absolute links.
   - `THREEBEERS_ALLOW_SIGNUP` (optional) — signup is open by default; set this only to close signup.

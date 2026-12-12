@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+
+{% block content %}
+{% if user %}
+<h1>Welcome, {{ user.display_name or user.username }}.</h1>
+<p>You are signed in. The timeline, catalog, and check-ins arrive in the next
+slices of M1.</p>
+{% else %}
+<h1>threebeers</h1>
+<p>A way to keep track of your favorite drinks.</p>
+<p><a href="/signup">Create an account</a></p>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,111 @@
+"""Password hashing, server-side sessions, and CSRF (design.md §4, §7, §10)."""
+
+import hashlib
+import hmac
+import secrets
+from datetime import UTC, datetime, timedelta
+
+from argon2 import PasswordHasher, Type
+from argon2.exceptions import Argon2Error
+from fastapi import Request, Response
+from sqlalchemy.orm import Session as DbSession
+
+from app.config import get_settings
+from app.models import Session, User
+from app.util import new_id, to_iso, utcnow_iso
+
+SESSION_COOKIE_NAME = "threebeers_session"
+SESSION_LIFETIME = timedelta(days=30)
+
+_hasher = PasswordHasher(type=Type.ID)
+
+
+# --- passwords ------------------------------------------------------------------
+
+
+def hash_password(password: str) -> str:
+    return _hasher.hash(password)
+
+
+def verify_password(password: str, password_hash: str) -> bool:
+    try:
+        return _hasher.verify(password_hash, password)
+    except (Argon2Error, ValueError):
+        # Wrong password, or a hash we cannot parse — both mean "no".
+        return False
+
+
+# --- sessions -------------------------------------------------------------------
+
+
+def create_session(db: DbSession, user_id: str) -> Session:
+    """Add a session row for the user. Does *not* commit — the caller commits so
+    that user creation and auto-login happen atomically."""
+    now = datetime.now(UTC)
+    session = Session(
+        id=new_id(),
+        user_id=user_id,
+        created_at=utcnow_iso(),
+        expires_at=to_iso(now + SESSION_LIFETIME),
+    )
+    db.add(session)
+    return session
+
+
+def get_session(db: DbSession, session_id: str) -> Session | None:
+    """Look up a session and extend its expiry (30-day sliding window). Expired
+    rows are deleted lazily when touched — no background task (flows.md)."""
+    session = db.get(Session, session_id)
+    if session is None:
+        return None
+    if session.expires_at <= utcnow_iso():
+        db.delete(session)
+        db.commit()
+        return None
+    session.expires_at = to_iso(datetime.now(UTC) + SESSION_LIFETIME)
+    db.commit()
+    return session
+
+
+def get_current_user(request: Request, db: DbSession) -> User | None:
+    session_id = request.cookies.get(SESSION_COOKIE_NAME)
+    if session_id is None:
+        return None
+    session = get_session(db, session_id)
+    if session is None:
+        return None
+    return db.get(User, session.user_id)
+
+
+def set_session_cookie(response: Response, session_id: str, *, secure: bool) -> None:
+    response.set_cookie(
+        SESSION_COOKIE_NAME,
+        session_id,
+        max_age=int(SESSION_LIFETIME.total_seconds()),
+        httponly=True,
+        secure=secure,
+        samesite="lax",
+        path="/",
+    )
+
+
+# --- CSRF -----------------------------------------------------------------------
+# Stateless signed token: <nonce>.<hmac-sha256(secret, nonce)>, rendered as a
+# hidden form field. Works before a session exists (the signup form) and after.
+
+
+def _csrf_signature(nonce: str) -> str:
+    secret = (get_settings().secret_key or "").encode()
+    return hmac.new(secret, nonce.encode(), hashlib.sha256).hexdigest()
+
+
+def issue_csrf_token() -> str:
+    nonce = secrets.token_hex(16)
+    return f"{nonce}.{_csrf_signature(nonce)}"
+
+
+def verify_csrf_token(token: str) -> bool:
+    nonce, _, signature = token.partition(".")
+    if not nonce or not signature:
+        return False
+    return hmac.compare_digest(signature, _csrf_signature(nonce))
