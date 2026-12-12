@@ -1,10 +1,13 @@
 from pathlib import Path
 
 from alembic import command
+from alembic.autogenerate import compare_metadata
 from alembic.config import Config
+from alembic.migration import MigrationContext
 from sqlalchemy import create_engine, inspect
 
 from app.config import get_settings
+from app.models import Base
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -71,3 +74,22 @@ def test_alembic_upgrade_and_downgrade(tmp_path, monkeypatch):
     assert not {"users", "sessions", "producers", "drinks", "checkins", "photos"} & set(
         inspector.get_table_names()
     )
+
+
+def test_models_match_migrations(tmp_path, monkeypatch):
+    """The app fixture builds the schema with create_all, so a models edit
+    without a matching migration would pass the suite and break production.
+    Compare the migrated schema against the models instead."""
+    db_path = tmp_path / "drift.db"
+    monkeypatch.setenv("THREEBEERS_DB_PATH", str(db_path))
+    get_settings.cache_clear()
+    monkeypatch.chdir(REPO_ROOT)
+
+    command.upgrade(Config("alembic.ini"), "head")
+
+    engine = create_engine(f"sqlite:///{db_path}")
+    with engine.connect() as connection:
+        context = MigrationContext.configure(connection)
+        diffs = compare_metadata(context, Base.metadata)
+
+    assert diffs == [], f"models and migrations have diverged: {diffs}"
