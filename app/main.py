@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.config import ConfigError, get_settings
 from app.db import get_db, make_engine, make_session_factory
 from app.routers import auth
+from app.routers.settings import router as settings_router
 from app.security import (
     SESSION_COOKIE_NAME,
     get_current_user,
@@ -65,4 +66,5 @@ def create_app() -> FastAPI:
         return request.app.state.templates.TemplateResponse(request, "index.html", {"user": user})
 
     app.include_router(auth.router)
+    app.include_router(settings_router)
     return app

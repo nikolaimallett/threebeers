@@ -49,6 +49,14 @@ main {
   font-size: 0.875rem;
 }
 
+.success {
+  color: #2e7d32;
+}
+
+main section {
+  margin-top: 2rem;
+}
+
 button {
   font: inherit;
   padding: 0.5rem 1rem;

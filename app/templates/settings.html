@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+
+{% block title %}Settings — threebeers{% endblock %}
+
+{% block content %}
+<h1>Settings</h1>
+
+{% if banner %}<p class="success" role="status">{{ banner }}</p>{% endif %}
+
+<section>
+  <h2>Profile</h2>
+  <p>Username: <strong>{{ user.username }}</strong> <small>(fixed at signup)</small></p>
+
+  <form class="stack" method="post" action="/settings/profile">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+    <label class="field">
+      <span>Display name <small>(optional)</small></span>
+      <input type="text" name="display_name" value="{{ display_name }}" maxlength="64">
+      {% if errors.display_name %}<span class="error" role="alert">{{ errors.display_name }}</span>{% endif %}
+    </label>
+
+    <button type="submit">Save</button>
+  </form>
+</section>
+
+<section>
+  <h2>Security</h2>
+
+  <form class="stack" method="post" action="/settings/password">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+    <label class="field">
+      <span>Current password</span>
+      <input type="password" name="current_password" autocomplete="current-password" required>
+      {% if errors.current_password %}<span class="error" role="alert">{{ errors.current_password }}</span>{% endif %}
+    </label>
+
+    <label class="field">
+      <span>New password</span>
+      <input type="password" name="new_password" autocomplete="new-password" required minlength="8">
+      {% if errors.new_password %}<span class="error" role="alert">{{ errors.new_password }}</span>{% endif %}
+    </label>
+
+    <button type="submit">Change password</button>
+  </form>
+</section>
+{% endblock %}

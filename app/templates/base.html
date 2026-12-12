@@ -12,6 +12,7 @@
     <nav>
       {% if user %}
         <span class="current-user">{{ user.display_name or user.username }}</span>
+        <a href="/settings">Settings</a>
         <form class="inline" method="post" action="/logout">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <button type="submit" class="link-button">Log out</button>

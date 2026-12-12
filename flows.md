@@ -140,6 +140,9 @@ Invalidate the session row, clear the cookie, redirect to `/login`.
 - **Account deletion is not self-serve in v1** — it is admin-mediated via the [Admin area](#admin-area-m1).
   This sidesteps the hard-vs-soft-delete problem: drinks/producers are shared catalog rows that must
   survive a user's departure.
+- Saving redirects back to the settings page with a confirmation banner (`?saved=profile|password`);
+  the parameter is allowlisted.
+- Changing the password deletes the user's **other** sessions — the current one survives.
 
 ### Admin area (M1)
 

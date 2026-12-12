@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from argon2 import PasswordHasher, Type
 from argon2.exceptions import Argon2Error
 from fastapi import Request, Response
+from sqlalchemy import delete
 from sqlalchemy.orm import Session as DbSession
 
 from app.config import get_settings
@@ -59,6 +60,17 @@ def destroy_session(db: DbSession, session_id: str) -> None:
     if session is not None:
         db.delete(session)
         db.commit()
+
+
+def destroy_other_sessions(db: DbSession, user_id: str, *, keep_session_id: str | None) -> None:
+    """Delete all of a user's sessions except `keep_session_id` — used on
+    password change (flows.md: account settings). Does *not* commit; the
+    caller commits so the password update and the deletions land in one
+    transaction."""
+    stmt = delete(Session).where(Session.user_id == user_id)
+    if keep_session_id is not None:
+        stmt = stmt.where(Session.id != keep_session_id)
+    db.execute(stmt)
 
 
 def get_session(db: DbSession, session_id: str) -> Session | None:
