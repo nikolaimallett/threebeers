@@ -202,6 +202,16 @@ def test_session_slides_on_activity(signed_up_client, db):
     assert "threebeers_session" in set_cookie
 
 
+def test_static_requests_do_not_slide_the_session(signed_up_client, db):
+    before = db.scalar(select(Session)).expires_at
+    response = signed_up_client.get("/static/css/app.css")
+    assert response.status_code == 200
+    # No refresh for static assets: no Set-Cookie, and the expiry is untouched.
+    assert "set-cookie" not in response.headers
+    db.expire_all()
+    assert db.scalar(select(Session)).expires_at == before
+
+
 def test_home_stub_when_logged_out(client):
     response = client.get("/")
     assert response.status_code == 200

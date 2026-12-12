@@ -86,7 +86,8 @@ def create_app() -> FastAPI:
         activity (flows.md: session & cookies)."""
         response = await call_next(request)
         session_id = request.cookies.get(SESSION_COOKIE_NAME)
-        if session_id is None:
+        # Static assets never need the refresh: skip the DB round-trip.
+        if session_id is None or request.url.path.startswith("/static/"):
             return response
         with app.state.session_factory() as db:
             if get_session(db, session_id) is not None:
