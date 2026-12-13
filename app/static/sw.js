@@ -2,7 +2,7 @@
    stale-while-revalidate, fall back to offline.html when offline and uncached.
    Bump VERSION whenever the shell changes; activate purges older caches. */
 
-const VERSION = "4";
+const VERSION = "6";
 const SHELL = `shell-${VERSION}`;
 const OFFLINE_PAGE = "/static/offline.html";
 
@@ -73,10 +73,8 @@ function plain(request) {
 // Serve the cached page if we have one and refresh in the background; on a
 // cold miss, fetch and store the fresh response so the next visit — or an
 // offline visit — has it. Fetch failures fall back to offline.html.
-// TODO: drop the [sw] traces once offline behaviour is confirmed.
 function navigation(request) {
   return caches.match(request).then((cached) => {
-    console.log("[sw]", cached ? "hit" : "miss", request.url);
     if (cached) {
       revalidate(request);
       return cached;
@@ -86,10 +84,7 @@ function navigation(request) {
         store(request, response);
         return response;
       })
-      .catch((error) => {
-        console.log("[sw] fetch failed", request.url, error);
-        return caches.match(OFFLINE_PAGE);
-      });
+      .catch(() => caches.match(OFFLINE_PAGE));
   });
 }
 
@@ -109,17 +104,13 @@ function staleWhileRevalidate(request) {
 // Store a fresh response unless it is an error or a login bounce: the page
 // is stale or the session is gone, and a cached copy would outlive it.
 function store(request, response) {
-  if (response.ok && !response.redirected) {
-    caches
-      .open(SHELL)
-      .then((cache) => cache.put(request, response.clone()))
-      .then(
-        () => console.log("[sw] stored", request.url),
-        (error) => console.log("[sw] store failed", request.url, error)
-      );
-  } else {
-    console.log("[sw] not stored", request.url, response.status);
+  if (!response.ok || response.redirected) {
+    return;
   }
+  // Clone synchronously: the caller hands the original back to the page
+  // immediately, and cloning an already-used body throws.
+  const copy = response.clone();
+  caches.open(SHELL).then((cache) => cache.put(request, copy));
 }
 
 // Refresh the cached copy in the background. An error or a login bounce means
