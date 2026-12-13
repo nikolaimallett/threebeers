@@ -2,7 +2,7 @@
    stale-while-revalidate, fall back to offline.html when offline and uncached.
    Bump VERSION whenever the shell changes; activate purges older caches. */
 
-const VERSION = "2";
+const VERSION = "3";
 const SHELL = `shell-${VERSION}`;
 const OFFLINE_PAGE = "/static/offline.html";
 
@@ -35,6 +35,10 @@ self.addEventListener("activate", (event) => {
         Promise.all(keys.filter((key) => key !== SHELL).map((key) => caches.delete(key)))
       )
       .then(() => self.clients.claim())
+      .then(cacheOpenPages)
+      .catch(() => {
+        // Offline at activation: nothing to fetch; keep going.
+      })
   );
 });
 
@@ -111,4 +115,24 @@ function revalidate(request) {
     .catch(() => {
       // Offline right now: keep the cached copy.
     });
+}
+
+// A version that activates takes over tabs opened before it existed: nothing
+// has cached those pages yet. Fetch and store them now so "recently visited
+// pages open offline" holds from the first takeover. Auth pages stay uncached
+// (design.md §6).
+function cacheOpenPages() {
+  return self.clients.matchAll().then((clients) =>
+    Promise.all(
+      clients
+        .filter((client) => {
+          const { pathname } = new URL(client.url);
+          return pathname !== "/login" && pathname !== "/signup";
+        })
+        .map((client) => {
+          const request = new Request(client.url);
+          return fetch(request).then((response) => store(request, response));
+        })
+    )
+  );
 }
