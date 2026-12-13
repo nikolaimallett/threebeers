@@ -2,7 +2,7 @@
    stale-while-revalidate, fall back to offline.html when offline and uncached.
    Bump VERSION whenever the shell changes; activate purges older caches. */
 
-const VERSION = "3";
+const VERSION = "4";
 const SHELL = `shell-${VERSION}`;
 const OFFLINE_PAGE = "/static/offline.html";
 
@@ -56,17 +56,27 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (request.mode === "navigate") {
-    event.respondWith(navigation(request));
+    event.respondWith(navigation(plain(request)));
   } else if (url.pathname.startsWith("/static/")) {
-    event.respondWith(staleWhileRevalidate(request));
+    event.respondWith(staleWhileRevalidate(plain(request)));
   }
 });
+
+// The FetchEvent's request carries mode "navigate", which the fetch/Cache
+// APIs handle differently than the plain requests we write the cache with.
+// A normalized Request from the same URL keys identically (mode is not part
+// of the cache key) and writes reliably.
+function plain(request) {
+  return new Request(request.url, { method: request.method });
+}
 
 // Serve the cached page if we have one and refresh in the background; on a
 // cold miss, fetch and store the fresh response so the next visit — or an
 // offline visit — has it. Fetch failures fall back to offline.html.
+// TODO: drop the [sw] traces once offline behaviour is confirmed.
 function navigation(request) {
   return caches.match(request).then((cached) => {
+    console.log("[sw]", cached ? "hit" : "miss", request.url);
     if (cached) {
       revalidate(request);
       return cached;
@@ -76,7 +86,10 @@ function navigation(request) {
         store(request, response);
         return response;
       })
-      .catch(() => caches.match(OFFLINE_PAGE));
+      .catch((error) => {
+        console.log("[sw] fetch failed", request.url, error);
+        return caches.match(OFFLINE_PAGE);
+      });
   });
 }
 
@@ -97,7 +110,15 @@ function staleWhileRevalidate(request) {
 // is stale or the session is gone, and a cached copy would outlive it.
 function store(request, response) {
   if (response.ok && !response.redirected) {
-    caches.open(SHELL).then((cache) => cache.put(request, response.clone()));
+    caches
+      .open(SHELL)
+      .then((cache) => cache.put(request, response.clone()))
+      .then(
+        () => console.log("[sw] stored", request.url),
+        (error) => console.log("[sw] store failed", request.url, error)
+      );
+  } else {
+    console.log("[sw] not stored", request.url, response.status);
   }
 }
 
