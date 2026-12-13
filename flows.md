@@ -20,6 +20,7 @@ Flow list:
 | Auth & account (M1) | signup · login/logout/session · first-run · account settings · admin area |
 | Core loop (M1) | check-in · create drink · create producer · search · drink detail · producer detail · check-in detail · timeline · profile |
 | Community (M4) | follow/unfollow · admin merge · Untappd import |
+| PWA (M2) | install prompt |
 | Cross-cutting | privacy model · photo lifecycle · error & edge states |
 
 ---
@@ -411,6 +412,27 @@ syncs; the later sync reconciles by the same client-generated id (an upsert, no 
 - **Profile pics are generated algorithmically, custom-built** — no existing library. The exact
   algorithm is deferred and will be fleshed out separately; it's self-contained and won't disturb the
   rest of the model.
+
+---
+
+## Install prompt (M2)
+
+**Entry:** every page, as a one-line bar under the header, until the app is
+installed or the hint is dismissed.
+
+**Happy path:**
+
+1. A visitor who has neither installed nor dismissed the app sees the hint.
+2. Android/desktop: the browser offers its install prompt and the hint shows an
+   **Install** button that triggers it. iOS has no such event, so the hint
+   instead spells out the steps: Share → Add to Home Screen (`design.md` §6).
+3. **Not now** dismisses the hint for good; installing dismisses it too.
+
+**Variants:**
+
+- **Installed (standalone display mode):** the hint never shows.
+- **Dismissed:** never shows again (remembered in the browser).
+- **No JS:** the hint stays hidden; nothing changes.
 
 ---
 

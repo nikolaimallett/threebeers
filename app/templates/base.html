@@ -31,6 +31,11 @@
       {% endif %}
     </nav>
   </header>
+  <aside class="install-hint" id="install-hint" hidden>
+    <span id="install-hint-text"></span>
+    <button id="install-hint-install" type="button" hidden>Install</button>
+    <button id="install-hint-dismiss" type="button" class="link-button">Not now</button>
+  </aside>
   <main>
     {% block content %}{% endblock %}
   </main>
