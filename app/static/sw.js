@@ -2,7 +2,7 @@
    stale-while-revalidate, fall back to offline.html when offline and uncached.
    Bump VERSION whenever the shell changes; activate purges older caches. */
 
-const VERSION = "6";
+const VERSION = "8";
 const SHELL = `shell-${VERSION}`;
 const OFFLINE_PAGE = "/static/offline.html";
 
@@ -82,6 +82,12 @@ function navigation(request) {
     return fetch(request)
       .then((response) => {
         store(request, response);
+        if (response.redirected) {
+          // The fetch followed a redirect (e.g. a login bounce). Returning
+          // the followed response fails the navigation; issue the redirect
+          // ourselves so the browser processes it natively.
+          return Response.redirect(response.url, 303);
+        }
         return response;
       })
       .catch(() => caches.match(OFFLINE_PAGE));

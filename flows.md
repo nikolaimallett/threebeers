@@ -219,8 +219,9 @@ a drink page · the first-run CTA.
 **Variants:**
 
 - **Error:** drink not found → offer **"Create this drink"** inline (jumps to the drink-creation
-  flow, then returns here with the drink filled in); photo wrong format / too large → inline error,
-  form preserved; validation error (e.g. empty drink) → inline error, form preserved.
+  flow, then returns here with the drink filled in); a drink error that keeps the typed name comes
+  back searching it once, so the right drink is a click away; photo wrong format / too large →
+  inline error, form preserved; validation error (e.g. empty drink) → inline error, form preserved.
 - **Offline:** outbox + "queued" banner; flushes on reconnect (`design.md` §6).
 
 **Exit:** timeline showing the new check-in (or a "queued" indicator).
