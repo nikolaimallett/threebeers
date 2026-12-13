@@ -1,0 +1,24 @@
+# App-only compose (design.md §7): one service, one named volume. TLS
+# termination is left to the operator — the README carries a Caddy example.
+services:
+  threebeers:
+    build: .
+    restart: unless-stopped
+    # Localhost only by default: a reverse proxy on the same host reaches it
+    # there. Change this mapping to "8000:8000" to expose it directly.
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      # Compose refuses to start without a secret (see .env.example).
+      THREEBEERS_SECRET_KEY: ${THREEBEERS_SECRET_KEY:?set THREEBEERS_SECRET_KEY in .env}
+      THREEBEERS_BASE_URL: ${THREEBEERS_BASE_URL:-}
+      THREEBEERS_ADMIN_USER: ${THREEBEERS_ADMIN_USER:-}
+      THREEBEERS_ALLOW_SIGNUP: ${THREEBEERS_ALLOW_SIGNUP:-}
+    volumes:
+      # The database, photos/, and the snapshot cache (design.md §7).
+      - threebeers-data:/data
+
+volumes:
+  # Fixed name so the backup instructions in the README stay stable.
+  threebeers-data:
+    name: threebeers-data

@@ -352,8 +352,10 @@ Single Dockerfile (python:3.12-slim base):
 - The snapshot is rebuilt lazily when stale (older than N writes or on request if missing); building
   it is a plain SQL export, no background workers needed.
 
-docker-compose.yml: one service, one named volume, optional Caddy service for TLS when publicly
-exposed. Backups: copy `/data`. Document this in the README; do not add a database server.
+docker-compose.yml: one service (the app), one named volume (`threebeers-data`, fixed name), published
+on localhost only. TLS termination is left to the operator: the README carries a Caddy example instead
+of a compose service. The container runs as root — deliberate for a minimal single-container setup.
+Backups: copy `/data`. Do not add a database server.
 
 ## 8. PWA requirements
 
