@@ -2,7 +2,7 @@
    stale-while-revalidate, fall back to offline.html when offline and uncached.
    Bump VERSION whenever the shell changes; activate purges older caches. */
 
-const VERSION = "1";
+const VERSION = "2";
 const SHELL = `shell-${VERSION}`;
 const OFFLINE_PAGE = "/static/offline.html";
 
@@ -58,15 +58,21 @@ self.addEventListener("fetch", (event) => {
   }
 });
 
-// Serve the cached page if we have one and refresh in the background; fetch
-// fresh otherwise, and fall back to offline.html when there is no network.
+// Serve the cached page if we have one and refresh in the background; on a
+// cold miss, fetch and store the fresh response so the next visit — or an
+// offline visit — has it. Fetch failures fall back to offline.html.
 function navigation(request) {
   return caches.match(request).then((cached) => {
     if (cached) {
       revalidate(request);
       return cached;
     }
-    return fetch(request).catch(() => caches.match(OFFLINE_PAGE));
+    return fetch(request)
+      .then((response) => {
+        store(request, response);
+        return response;
+      })
+      .catch(() => caches.match(OFFLINE_PAGE));
   });
 }
 
@@ -76,21 +82,31 @@ function staleWhileRevalidate(request) {
       revalidate(request);
       return cached;
     }
-    return fetch(request);
+    return fetch(request).then((response) => {
+      store(request, response);
+      return response;
+    });
   });
 }
 
+// Store a fresh response unless it is an error or a login bounce: the page
+// is stale or the session is gone, and a cached copy would outlive it.
+function store(request, response) {
+  if (response.ok && !response.redirected) {
+    caches.open(SHELL).then((cache) => cache.put(request, response.clone()));
+  }
+}
+
 // Refresh the cached copy in the background. An error or a login bounce means
-// the page is stale or the session is gone: drop the cached copy instead of
-// storing it, so a logged-out browser stops serving the previous session's
-// pages (design.md §6).
+// the cached copy is stale or the session is gone: drop it, so a logged-out
+// browser stops serving the previous session's pages (design.md §6).
 function revalidate(request) {
   fetch(request)
     .then((response) => {
       if (!response.ok || response.redirected) {
         return caches.open(SHELL).then((cache) => cache.delete(request));
       }
-      return caches.open(SHELL).then((cache) => cache.put(request, response.clone()));
+      return store(request, response);
     })
     .catch(() => {
       // Offline right now: keep the cached copy.
