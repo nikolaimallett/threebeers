@@ -224,6 +224,10 @@ a drink page · the first-run CTA.
 
 **Exit:** timeline showing the new check-in (or a "queued" indicator).
 
+**Notes:**
+- The rating is planned to become a slider (especially on mobile) — a deferred decision that
+  revisits the "shown as a number" line above. See [Deferred decisions](#deferred-decisions).
+
 ### Create drink (M1)
 
 **Entry:** "Create this drink" from the check-in flow · "add a drink" from the drinks index / search.
@@ -611,3 +615,17 @@ decided:*
   one routine now** so a barcode criterion is a one-place change later.
 
 This sketch will be fleshed into full flows before M5 is built.
+
+---
+
+## Deferred decisions
+
+Product notes kept for later. Each lands in the flow it belongs to when its turn comes; remove
+the note then.
+
+- **Check-in rating as a slider** (especially on mobile). The form currently shows the rating as
+  a number and works with JS disabled ([Check-in](#check-in-m1); `design.md` §4). A slider
+  collides with that line: a native range input posts without JS, but showing the live value
+  needs JS. Revisit the contract when doing it.
+- **Add buttons on the Drinks and Producers index pages.** The "add a drink" / "add a producer"
+  links exist only in the empty state today; both pages should always offer creation.
