@@ -2,7 +2,7 @@
 bootstrap, and the profile stats + activity grid."""
 
 import re
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -101,7 +101,10 @@ def activity_grid(db: Session, user_id: str) -> list[list[dict | None]]:
     """Weeks of day cells, Monday-first, ending with the current week.
     Each in-window cell is {"level": 0-3, "title": str | None}; days
     outside the window are None placeholders."""
-    today = date.today()
+    # The same clock the counts use: created_at is stored as UTC ISO
+    # (design.md §4), so the window must be UTC too or a check-in logged
+    # near midnight lands outside it.
+    today = datetime.now(UTC).date()
     start = today - timedelta(days=GRID_WEEKS * 7 - 1)
     start -= timedelta(days=start.weekday())  # align to a Monday
     end = today + timedelta(days=6 - today.weekday())  # through Sunday
