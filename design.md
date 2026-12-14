@@ -398,12 +398,15 @@ barcode scanning (vendored JS lib) · external-source proxy (Open Food Facts / T
 to be evaluated) · provenance fields on drinks/producers (`barcode`, `source`, `external_id`) ·
 barcode dedupe criterion · scan → pull in drink → rate flow.
 
-**Cross-cutting — release notes**
+**Cross-cutting — releases**
 
-Each release ends with hand-written release notes in `CHANGELOG.md`: a short entry per version (a
-version bundles the milestones it ships — 0.2.0 is M1 + M2), in plain prose — what a user can
-notice, plus anything an operator must do (env vars, migrations, data). Written in the commit that
-cuts the release.
+Cutting a release is one commit:
+
+1. Bump the version in `pyproject.toml`.
+2. Write the `CHANGELOG.md` entry — newest first, hand-written and plain: what a user can notice,
+   plus anything an operator must do (env vars, migrations, data). A release bundles the milestones
+   it ships (0.2.0 is M1 + M2); a patch release lists the fixes.
+3. Bump the `VERSION` in `sw.js` when the app shell changed — sw.js's own rule.
 
 > Standing rule: each milestone ends in a working, committed state with tests passing.
 
