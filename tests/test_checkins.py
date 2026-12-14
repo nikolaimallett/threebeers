@@ -366,7 +366,7 @@ def test_checkin_detail_renders(signed_up_client, db, drink, extract_csrf):
     checkin = db.scalar(select(Checkin))
     response = signed_up_client.get(f"/checkins/{checkin.id}")
     assert response.status_code == 200
-    assert f"/drinks/{drink.id}" in response.text
+    assert "/drinks/test-beer" in response.text  # the drink link, by slug
     assert "/u/tester" in response.text  # the user link
     assert "Rating: 3.5" in response.text
     assert "Venue: Home" in response.text

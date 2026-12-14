@@ -201,13 +201,13 @@ def test_fts_search_finds_drink_by_name_and_producer(migrated_app, migrated_clie
     with migrated_app.state.session_factory() as db:
         producer, drink = _seed_catalog(db)
     response = migrated_client.get("/search", params={"q": "pale"})
-    assert f"/drinks/{drink.id}" in response.text
+    assert "/drinks/test-pale-ale" in response.text
     assert "Test Pale Ale" in response.text
     # The drink matches through its producer's name too...
     response = migrated_client.get("/search", params={"q": "cascade"})
-    assert f"/drinks/{drink.id}" in response.text
+    assert "/drinks/test-pale-ale" in response.text
     # ...and the producer is found by its own name.
-    assert f"/producers/{producer.id}" in response.text
+    assert "/producers/cascade-brewing" in response.text
 
 
 def test_fts_search_matches_style(migrated_app, migrated_client):
@@ -216,7 +216,7 @@ def test_fts_search_matches_style(migrated_app, migrated_client):
     with migrated_app.state.session_factory() as db:
         _, drink = _seed_catalog(db, drink_name="Test Beer", style="Hazy IPA")
     response = migrated_client.get("/search", params={"q": "hazy"})
-    assert f"/drinks/{drink.id}" in response.text
+    assert "/drinks/test-beer" in response.text
 
 
 def test_fts_search_excludes_merged_drink(migrated_app, migrated_client):
@@ -234,7 +234,7 @@ def test_fts_search_follows_producer_rename(migrated_app, migrated_client):
         producer.name = "Renamed Brewing"
         db.commit()
     response = migrated_client.get("/search", params={"q": "renamed"})
-    assert f"/drinks/{drink.id}" in response.text
+    assert "/drinks/test-pale-ale" in response.text
     assert "Renamed Brewing" in response.text
 
 
@@ -264,3 +264,36 @@ def test_fts_search_excludes_merged_producer(migrated_app, migrated_client):
 def test_fts_search_is_public(migrated_client):
     response = migrated_client.get("/search", params={"q": "pale"})
     assert response.status_code == 200
+
+
+def test_fts_search_matches_partial_tokens(migrated_app, migrated_client):
+    # Each typed token is a prefix query: "mill" finds "Miller Lite". The
+    # check-in picker leans on this so a partial name never sends the user
+    # to create a drink that already exists.
+    with migrated_app.state.session_factory() as db:
+        _, drink = _seed_catalog(db, producer_name="Miller Brewing", drink_name="Miller Lite")
+    response = migrated_client.get("/search", params={"q": "mill"})
+    assert "/drinks/miller-lite" in response.text
+    # Multiple tokens AND together, each as a prefix.
+    response = migrated_client.get("/search", params={"q": "mill lit"})
+    assert "/drinks/miller-lite" in response.text
+
+
+def test_fts_search_prefix_keeps_punctuation_safe(migrated_app, migrated_client):
+    # The apostrophe stays inside the quoted phrase; the star sits outside
+    # it. (Punctuation-only queries never reach the engine: normalize_name
+    # empties them first, and the search page prompts instead of searching.)
+    with migrated_app.state.session_factory() as db:
+        _, drink = _seed_catalog(db, producer_name="O'Brew!", drink_name="O'Brut")
+    response = migrated_client.get("/search", params={"q": "o'b"})
+    assert "/drinks/obrut" in response.text
+
+
+def test_checkin_pick_finds_partial_name(migrated_app, migrated_client):
+    # The user-facing shape of the fix: a partial name in the picker finds
+    # the drink instead of offering to create a duplicate.
+    with migrated_app.state.session_factory() as db:
+        _seed_catalog(db, producer_name="Miller Brewing", drink_name="Miller Lite")
+    response = migrated_client.get("/checkins/pick", params={"q": "mill"})
+    assert "Miller Lite" in response.text
+    assert "No matches." not in response.text

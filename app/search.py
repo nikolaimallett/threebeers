@@ -3,11 +3,14 @@ with a normalized-substring LIKE fallback for SQLite builds without FTS5.
 
 Recorded decisions:
 
-- FTS matches on raw query tokens: unicode61 splits names on punctuation, so
-  the user's typed tokens are quoted as-is and "O'Brew!" is found by
-  "o'brew" or "brew". The LIKE fallback normalizes the query and matches it
+- FTS matches on raw query tokens, each as a prefix query: unicode61 splits
+  names on punctuation, so the user's typed tokens are quoted as-is and
+  "O'Brew!" is found by "o'brew" or "brew"; the trailing star lets "mill"
+  find "Miller Lite". The LIKE fallback normalizes the query and matches it
   against name_norm, so "obrew" finds it there. Each engine is internally
-  consistent; the two differ only for punctuation-shaped queries.
+  consistent; the two differ for queries straddling token boundaries — FTS
+  prefixes whole tokens ("mill"), LIKE matches fragments inside a name
+  ("iller lit").
 - Results are capped at RESULT_LIMIT per section: search narrows, the index
   pages browse.
 - The category filter applies to drinks only (producers have no category);
@@ -26,7 +29,7 @@ from app.catalog import CATEGORIES, normalize_name
 RESULT_LIMIT = 100
 
 # Characters with meaning in FTS5 query syntax that carry none in a search
-# token; dropping them keeps every token a safe quoted phrase.
+# token; dropping them keeps every token a safe quoted prefix.
 _FTS_UNSAFE = re.compile(r"[\"*]")
 
 
@@ -81,7 +84,7 @@ def _search_fts(db: Session, query: str, category: str | None) -> SearchResults:
     tokens = [token for token in (_FTS_UNSAFE.sub("", part) for part in query.split()) if token]
     if not tokens:
         return SearchResults(drinks=[], producers=[], queried=False)
-    match = " ".join(f'"{token}"' for token in tokens)
+    match = " ".join(f'"{token}"*' for token in tokens)
 
     params: dict = {"match": match, "limit": RESULT_LIMIT}
     category_clause = ""

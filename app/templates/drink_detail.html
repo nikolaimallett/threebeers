@@ -6,7 +6,7 @@
 <h1>{{ drink.name }}</h1>
 
 <p>
-  {% if producer %}<a href="/producers/{{ producer.id }}">{{ producer.name }}</a> · {% endif %}
+  {% if producer %}<a href="/producers/{{ producer.name|slug }}">{{ producer.name }}</a> · {% endif %}
   {{ drink.category }}
   {% if drink.style %} · {{ drink.style }}{% endif %}
 </p>
@@ -35,14 +35,14 @@
     {% endfor %}
   </ul>
   {% if next_page %}
-  <p><a href="/drinks/{{ drink.id }}?page={{ next_page }}">Load more</a></p>
+  <p><a href="/drinks/{{ drink.name|slug }}?page={{ next_page }}">Load more</a></p>
   {% endif %}
   {% else %}
   <p>No check-ins yet.</p>
   {% endif %}
 </section>
 {% else %}
-<p><a href="/login?next=/drinks/{{ drink.id }}">Log in</a> to see check-ins.</p>
+<p><a href="/login?next=/drinks/{{ drink.name|slug }}">Log in</a> to see check-ins.</p>
 {% endif %}
 
 <p><a href="/checkins/new?drink_id={{ drink.id }}">Log a drink</a></p>

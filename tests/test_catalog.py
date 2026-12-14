@@ -111,8 +111,7 @@ def test_producer_create_duplicate_prompt(signed_up_client, db, extract_csrf):
     )
     assert response.status_code == 200
     assert "use it instead?" in response.text
-    existing = db.scalar(select(Producer))
-    assert f"/producers/{existing.id}" in response.text
+    assert "/producers/test-brewery" in response.text  # the use-it-instead link, by slug
     assert db.scalar(select(func.count()).select_from(Producer)) == 1
 
 
@@ -157,6 +156,71 @@ def test_producer_detail_links_to_drink_form(signed_up_client, create_producer):
     producer = create_producer()
     page = signed_up_client.get(f"/producers/{producer.id}")
     assert f"/drinks/new?producer_id={producer.id}" in page.text
+
+
+# --- producer stats -------------------------------------------------------------------
+
+
+def test_producer_detail_average_pooled_over_drinks(
+    signed_up_client, db, producer, drink, seed_checkin
+):
+    # The average pools over the producer's drinks: (3.5 + 4.5) / 2 = 4.
+    other = Drink(
+        id=new_id(),
+        name="Test Lager",
+        name_norm="test lager",
+        producer_id=producer.id,
+        category="beer",
+        created_by="seed",
+        created_at=utcnow_iso(),
+    )
+    db.add(other)
+    db.commit()
+    seed_checkin(drink, rating=7)  # 3.5
+    seed_checkin(other, rating=9)  # 4.5
+    seed_checkin(other)  # unrated: counts nowhere
+    response = signed_up_client.get(f"/producers/{producer.id}")
+    assert "4 average from 2 check-ins" in response.text
+
+
+def test_producer_detail_average_excludes_deleted_and_other_producers(
+    signed_up_client, db, producer, drink, seed_checkin, create_producer
+):
+    seed_checkin(drink, rating=7)
+    seed_checkin(drink, rating=9, deleted=1)  # deleted: counts nowhere
+    other_producer = create_producer(name="Other Brewery")
+    other_drink = Drink(
+        id=new_id(),
+        name="Test Beer",
+        name_norm="test beer",
+        producer_id=other_producer.id,
+        category="beer",
+        created_by="seed",
+        created_at=utcnow_iso(),
+    )
+    db.add(other_drink)
+    db.commit()
+    seed_checkin(other_drink, rating=1)  # another producer: counts nowhere
+    response = signed_up_client.get(f"/producers/{producer.id}")
+    assert "3.5 average from 1 check-in" in response.text
+
+
+def test_producer_detail_average_excludes_inactive_drinks(
+    signed_up_client, db, producer, drink, seed_checkin
+):
+    seed_checkin(drink, rating=7)
+    drink.active = 0  # simulate a merge (the merge tool is M4)
+    db.commit()
+    response = signed_up_client.get(f"/producers/{producer.id}")
+    assert "average" not in response.text
+
+
+def test_producer_detail_no_stats_line_when_unrated(
+    signed_up_client, db, producer, drink, seed_checkin
+):
+    seed_checkin(drink)  # unrated
+    response = signed_up_client.get(f"/producers/{producer.id}")
+    assert "average" not in response.text
 
 
 # --- drink creation -----------------------------------------------------------
@@ -546,7 +610,7 @@ def test_drink_detail_stats_and_list(signed_up_client, db, drink, seed_checkin):
     assert "Tasty." in response.text
     assert "/u/tester" in response.text
     # The entries omit the drink link on the drink's own page.
-    assert f"/drinks/{drink.id}" not in response.text
+    assert "/drinks/test-beer" not in response.text
 
 
 def test_drink_detail_logged_out_sees_stats_and_login_note(client, drink, seed_checkin):
@@ -558,7 +622,7 @@ def test_drink_detail_logged_out_sees_stats_and_login_note(client, drink, seed_c
     assert response.status_code == 200
     assert "1 check-in" in response.text
     assert "3.5 average" in response.text
-    assert f'href="/login?next=/drinks/{drink.id}"' in response.text
+    assert 'href="/login?next=/drinks/test-beer"' in response.text
     assert "to see check-ins" in response.text
     assert "/u/" not in response.text  # no entries
 
@@ -600,6 +664,97 @@ def test_drink_detail_load_more(signed_up_client, db, drink, seed_checkin):
     response = signed_up_client.get(f"/drinks/{drink.id}", params={"page": "2"})
     assert "note 04" in response.text
     assert "?page=3" not in response.text
+
+
+# --- slug URLs -------------------------------------------------------------------------
+
+
+def _seed_producer_and_drink(db, producer_name: str, drink_name: str):
+    """A producer + drink row straight through the ORM (the create forms do
+    the same; the slug tests only need the rows)."""
+    producer = Producer(
+        id=new_id(),
+        name=producer_name,
+        name_norm=normalize_name(producer_name),
+        kind="brewery",
+        created_by="seed",
+        created_at=utcnow_iso(),
+    )
+    db.add(producer)
+    db.commit()
+    drink = Drink(
+        id=new_id(),
+        name=drink_name,
+        name_norm=normalize_name(drink_name),
+        producer_id=producer.id,
+        category="beer",
+        created_by="seed",
+        created_at=utcnow_iso(),
+    )
+    db.add(drink)
+    db.commit()
+    return producer, drink
+
+
+def test_drink_detail_by_slug(signed_up_client, drink):
+    response = signed_up_client.get("/drinks/test-beer")
+    assert response.status_code == 200
+    assert "Test Beer" in response.text
+
+
+def test_drink_detail_by_slug_is_case_insensitive(signed_up_client, drink):
+    response = signed_up_client.get("/drinks/Test-Beer")
+    assert response.status_code == 200
+
+
+def test_drink_detail_by_slug_normalizes_punctuation(signed_up_client, db):
+    # Punctuation is stripped without leaving a word behind: "Test Beer!"
+    # normalizes to "test beer", so its slug is "test-beer".
+    _seed_producer_and_drink(db, "Cascade Brewing Co.", "Test Beer!")
+    response = signed_up_client.get("/drinks/test-beer")
+    assert response.status_code == 200
+    assert "Test Beer!" in response.text
+
+
+def test_drink_detail_unknown_slug_404(signed_up_client):
+    assert signed_up_client.get("/drinks/no-such-beer").status_code == 404
+
+
+def test_drink_detail_ambiguous_slug_redirects_to_search(signed_up_client, db):
+    # Two producers, one drink name: the slug can't pick a page, and the
+    # search surface is where the user resolves it.
+    _seed_producer_and_drink(db, "Miller Brewing", "Miller High Life")
+    _seed_producer_and_drink(db, "Other Brewing", "Miller High Life")
+    response = signed_up_client.get("/drinks/miller-high-life", follow_redirects=False)
+    assert response.status_code == 302
+    # The slug goes back to search apart: hyphens were the name's spaces.
+    assert response.headers["location"] == "/search?q=miller%20high%20life"
+    page = signed_up_client.get(response.headers["location"])
+    assert "Miller High Life" in page.text
+
+
+def test_producer_detail_by_slug(signed_up_client, producer):
+    response = signed_up_client.get("/producers/test-brewery")
+    assert response.status_code == 200
+    assert "Test Brewery" in response.text
+
+
+def test_producer_detail_unknown_slug_404(signed_up_client):
+    assert signed_up_client.get("/producers/no-such-brewery").status_code == 404
+
+
+def test_nested_producer_drink_page(signed_up_client, db):
+    _seed_producer_and_drink(db, "Miller Brewing", "Miller High Life")
+    response = signed_up_client.get("/producers/miller-brewing/miller-high-life")
+    assert response.status_code == 200
+    assert "Miller High Life" in response.text
+
+
+def test_nested_producer_drink_wrong_producer_404(signed_up_client, db):
+    _seed_producer_and_drink(db, "Miller Brewing", "Miller High Life")
+    _seed_producer_and_drink(db, "Other Brewing", "Test Beer")
+    response = signed_up_client.get("/producers/other-brewing/miller-high-life")
+    assert response.status_code == 404
 
 
 # --- the centralized dedupe routine -------------------------------------------
@@ -679,7 +834,7 @@ def test_drinks_index_lists_live_drinks_sorted(client, db):
     assert response.status_code == 200
     assert response.text.index("Alpha") < response.text.index("Zeta")
     assert "Merged One" not in response.text
-    assert f"/producers/{producer.id}" in response.text
+    assert "/producers/test-brewery" in response.text  # the producer link, by slug
 
 
 def test_drinks_index_empty(client):
@@ -710,10 +865,10 @@ def test_producers_index_empty(client):
 
 def test_producer_detail_lists_drinks(signed_up_client, db, create_producer):
     producer = create_producer()
-    drink = _make_drink(db, producer, "Test Beer", style="Pale Ale")
+    _make_drink(db, producer, "Test Beer", style="Pale Ale")
     page = signed_up_client.get(f"/producers/{producer.id}")
     assert page.status_code == 200
-    assert f"/drinks/{drink.id}" in page.text
+    assert "/drinks/test-beer" in page.text  # the drink link, by slug
     assert "Test Beer" in page.text
     assert "beer" in page.text
     assert "Pale Ale" in page.text

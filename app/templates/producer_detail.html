@@ -12,13 +12,19 @@
 
 {% if producer.notes %}<p>{{ producer.notes }}</p>{% endif %}
 
+{% if checkin_count %}
+<p>
+  {{ avg_display }} average from {{ checkin_count }} check-in{{ "s" if checkin_count != 1 else "" }}
+</p>
+{% endif %}
+
 {% if drinks %}
 <section>
   <h2>Drinks</h2>
   <ul class="catalog-list">
     {% for drink in drinks %}
     <li>
-      <a href="/drinks/{{ drink.id }}">{{ drink.name }}</a>
+      <a href="/drinks/{{ drink.name|slug }}">{{ drink.name }}</a>
       — {{ drink.category }}{% if drink.style %}, {{ drink.style }}{% endif %}
     </li>
     {% endfor %}

@@ -275,7 +275,8 @@ a drink page · the first-run CTA.
 
 **Engine (shared by both surfaces):** FTS5 over two indexes — **drinks** (name, producer name, style)
 and **producers** (name) — plus a normalized-substring **LIKE** fallback if FTS5 fails to initialize
-(`design.md` §6).
+(`design.md` §6). FTS matches each typed token as a **prefix** query — "mill" finds "Miller Lite" —
+so partial names work.
 
 **Surface 1 — search page** (`GET /search?q=&category=`), server-rendered:
 
@@ -311,7 +312,8 @@ syncs; the later sync reconciles by the same client-generated id (an upsert, no 
 
 ### Drink detail (M1)
 
-**Entry:** tap a drink from search · from a check-in on the timeline · from a producer page.
+**Entry:** tap a drink from search · from a check-in on the timeline · from a producer page · a
+slug URL — `/drinks/miller-high-life` or `/producers/miller-brewing/miller-high-life`.
 
 **Happy path:**
 
@@ -328,18 +330,24 @@ syncs; the later sync reconciles by the same client-generated id (an upsert, no 
 - **Offline:** cached page (stale-while-revalidate).
 - **Permission:** the check-in list is login-gated; a logged-out visitor sees the header + stats and a
   "log in to see check-ins" note. See [Privacy model](#privacy-model).
+- **Ambiguous slug:** two producers share the drink name → redirect to the search page with the
+  name; the user picks.
+- **Merged:** a slug URL for a merged drink or producer 404s; the M4 merge tool owes slug redirects
+  to the merge targets.
 
 **Exit:** tap a check-in → [check-in detail](#check-in-detail-m1) · tap "Log a drink" → check-in.
 
 ### Producer detail (M1)
 
-**Entry:** tap a producer from search · from a drink page.
+**Entry:** tap a producer from search · from a drink page · a slug URL — `/producers/miller-brewing`.
 
 **Happy path:**
 
 1. Header: producer name · kind · location · notes.
-2. List of that producer's drinks (name · category · style).
-3. **"Add a drink"** CTA → drink creation with this producer pre-filled.
+2. **Stats line:** average rating + rated check-in count (if any), pooled over the producer's
+   live drinks.
+3. List of that producer's drinks (name · category · style).
+4. **"Add a drink"** CTA → drink creation with this producer pre-filled.
 
 **Variants:**
 

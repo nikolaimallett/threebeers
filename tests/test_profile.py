@@ -73,11 +73,19 @@ def test_profile_stats_count_live_checkins(signed_up_client, db, tester, drink, 
 def test_profile_entry_fields(signed_up_client, db, tester, drink, seed_checkin):
     seed_checkin(drink, user_id=tester.id, rating=7, note="Tasty.", venue="Home")
     response = signed_up_client.get("/u/tester")
-    assert f"/drinks/{drink.id}" in response.text
+    assert "/drinks/test-beer" in response.text  # the drink link, by slug
     assert "/u/tester" in response.text  # the user link
     assert "3.5" in response.text  # the rating, number-only
     assert "Tasty." in response.text
     assert "Home" in response.text
+
+
+def test_profile_entry_links_checkin_detail(signed_up_client, db, tester, drink, seed_checkin):
+    # The shared entry partial links the timestamp on every list (flows.md:
+    # timeline — tap an entry -> check-in detail).
+    checkin = seed_checkin(drink, user_id=tester.id)
+    response = signed_up_client.get("/u/tester")
+    assert f'href="/checkins/{checkin.id}"' in response.text
 
 
 def test_profile_history_newest_first(signed_up_client, db, tester, drink, seed_checkin):
@@ -138,6 +146,13 @@ def test_profile_page_garbage_falls_back_to_first(
 
 
 # --- the activity grid ------------------------------------------------------------------
+
+
+def test_profile_grid_is_weekday_rows(signed_up_client):
+    # GitHub-style (flows.md: profile): seven weekday rows, one column per
+    # week — the grid stays wide and short instead of a tall column.
+    response = signed_up_client.get("/u/tester")
+    assert response.text.count("<tr>") == 7
 
 
 def test_profile_grid_levels(signed_up_client, db, tester, drink, seed_checkin):

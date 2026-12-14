@@ -16,9 +16,9 @@
 
 <div class="activity-wrap">
   <table class="activity">
-    {% for week in grid %}
+    {% for row in grid %}
     <tr>
-      {% for day in week %}
+      {% for day in row %}
       {% if day %}
       <td class="l{{ day.level }}"{% if day.title %} title="{{ day.title }}"{% endif %}></td>
       {% else %}

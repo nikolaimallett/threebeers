@@ -14,6 +14,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import inspect
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.catalog import name_slug
 from app.checkins import format_rating
 from app.config import ConfigError, get_settings
 from app.db import make_engine, make_session_factory
@@ -86,6 +87,9 @@ def create_app() -> FastAPI:
     # {{ checkin.rating | format_rating }}: stored half-step int -> displayed
     # number (design.md §4).
     templates.env.filters["format_rating"] = format_rating
+    # {{ drink.name | slug }}: the name's URL slug — normalized name with
+    # spaces as hyphens (design.md §5). Idempotent on name_norm too.
+    templates.env.filters["slug"] = name_slug
 
     app.state.templates = templates
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

@@ -6,7 +6,7 @@
 <h1>Add a producer</h1>
 
 {% if duplicate %}
-<p>This already exists — <a href="/producers/{{ duplicate.id }}">use it instead?</a></p>
+<p>This already exists — <a href="/producers/{{ duplicate.name|slug }}">use it instead?</a></p>
 {% endif %}
 
 <form class="stack" method="post" action="/producers/new">

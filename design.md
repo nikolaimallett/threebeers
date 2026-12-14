@@ -197,9 +197,13 @@ account.**
 
 **Public (no login required):**
 
-- `GET /drinks`, `GET /drinks/{id}`, `GET /producers`, `GET /producers/{id}` — catalog pages.
+- `GET /drinks`, `GET /drinks/{ref}`, `GET /producers`, `GET /producers/{ref}` — catalog pages.
+  `{ref}` is the row id or the name slug ("miller-high-life"); an ambiguous drink slug — two
+  producers, one drink name — redirects to the search page. `GET /producers/{slug}/{drink-slug}`
+  is a drink under its producer, same page.
 - `GET /search?q=&category=` — server-side search (FTS5 over drinks/producers with a normalized-
-  substring LIKE fallback; HTMX partial results); returns drinks + producers. The category filter
+  substring LIKE fallback; HTMX partial results); returns drinks + producers. Each typed FTS token
+  is a prefix query ("mill" finds "Miller Lite"), so partial names work. The category filter
   applies to drinks only (producers have no category). The FTS5 indexes (`drinks_fts`,
   `producers_fts`) are derived objects kept in sync by triggers and rebuildable from the core
   tables; the migration skips them when the SQLite build lacks FTS5, and search then runs on the
@@ -394,6 +398,16 @@ barcode scanning (vendored JS lib) · external-source proxy (Open Food Facts / T
 to be evaluated) · provenance fields on drinks/producers (`barcode`, `source`, `external_id`) ·
 barcode dedupe criterion · scan → pull in drink → rate flow.
 
+**Cross-cutting — releases**
+
+Cutting a release is one commit:
+
+1. Bump the version in `pyproject.toml`.
+2. Write the `CHANGELOG.md` entry — newest first, hand-written and plain: what a user can notice,
+   plus anything an operator must do (env vars, migrations, data). A release bundles the milestones
+   it ships (0.2.0 is M1 + M2); a patch release lists the fixes.
+3. Bump the `VERSION` in `sw.js` when the app shell changed — sw.js's own rule.
+
 > Standing rule: each milestone ends in a working, committed state with tests passing.
 
 ## 10. Conventions for coding agents
@@ -409,6 +423,8 @@ barcode dedupe criterion · scan → pull in drink → rate flow.
 - Keep the dependency list short. Every new dependency is a decision, not a default. The vendored
   SQLite-WASM binary is the one exception; pin its version in the repo and note it here when bumped.
 - Migrations: one Alembic revision per schema change, never edit a pushed migration.
+- Release notes: `CHANGELOG.md` gets an entry in the commit that cuts each release; hand-written
+  and plain — what changed, what an operator must do.
 - Do not introduce: npm, bundlers, CSS frameworks with build steps (plain CSS or a single vendored
   file), ORM-free SQL outside Alembic and the snapshot builder, background task queues (nothing in v1
   needs one).

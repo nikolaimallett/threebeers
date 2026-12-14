@@ -9,7 +9,7 @@
   <ul class="results">
     {% for drink in drinks %}
     <li>
-      <a href="/drinks/{{ drink.id }}">{{ drink.name }}</a>
+      <a href="/drinks/{{ drink.name|slug }}">{{ drink.name }}</a>
       — {{ drink.producer_name }}, {{ drink.category }}
     </li>
     {% endfor %}
@@ -22,7 +22,7 @@
   <ul class="results">
     {% for producer in producers %}
     <li>
-      <a href="/producers/{{ producer.id }}">{{ producer.name }}</a>
+      <a href="/producers/{{ producer.name|slug }}">{{ producer.name }}</a>
       — {{ producer.kind }}
     </li>
     {% endfor %}

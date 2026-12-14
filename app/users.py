@@ -98,9 +98,11 @@ def profile_stats(db: Session, user_id: str) -> tuple[int, int]:
 
 
 def activity_grid(db: Session, user_id: str) -> list[list[dict | None]]:
-    """Weeks of day cells, Monday-first, ending with the current week.
-    Each in-window cell is {"level": 0-3, "title": str | None}; days
-    outside the window are None placeholders."""
+    """Weekday rows of week cells, Monday-first, ending with the current
+    week: seven rows (Mon-Sun), one column per week — the GitHub-style
+    shape flows.md names, wide and short instead of a tall column. Each
+    in-window cell is {"level": 0-3, "title": str | None}; days outside
+    the window are None placeholders."""
     # The same clock the counts use: created_at is stored as UTC ISO
     # (design.md §4), so the window must be UTC too or a check-in logged
     # near midnight lands outside it.
@@ -111,19 +113,17 @@ def activity_grid(db: Session, user_id: str) -> list[list[dict | None]]:
 
     counts = _checkin_counts(db, user_id, start, today)
 
-    weeks: list[list[dict | None]] = []
+    rows: list[list[dict | None]] = [[] for _ in range(7)]
     day = start
     while day <= end:
-        week: list[dict | None] = []
-        for _ in range(7):
-            if day < start or day > today:
-                week.append(None)
-            else:
-                count = counts.get(day, 0)
-                week.append({"level": _level(count), "title": _title(day, count)})
-            day += timedelta(days=1)
-        weeks.append(week)
-    return weeks
+        if day < start or day > today:
+            cell = None
+        else:
+            count = counts.get(day, 0)
+            cell = {"level": _level(count), "title": _title(day, count)}
+        rows[day.weekday()].append(cell)
+        day += timedelta(days=1)
+    return rows
 
 
 def _checkin_counts(db: Session, user_id: str, start: date, end: date) -> dict[date, int]:
