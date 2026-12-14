@@ -43,6 +43,10 @@ without connectivity to the server.
 ### Client
 
 - SQLite-WASM (official sqlite.org wasm build, vendored) for the offline catalog and search (FTS5).
+  Pinned to **3.55.0** in `app/static/vendor/sqlite/` (the build's FTS5 is compiled in; the snapshot
+  builder skips the FTS tables and search falls back to LIKE only if a future build lacks it). Its
+  OPFS VFS blocks on `Atomics.wait()`, which a browser allows only on a cross-origin-isolated page,
+  so every response carries COOP/COEP headers — see §6.
 - Vanilla JS otherwise: service worker, offline outbox, snapshot handling, HTMX/Alpine glue. Keep
   custom JS files small and single purpose. IndexedDB access uses `idb` (a tiny vendored wrapper) —
   recorded here so it's a dependency decision, not a surprise.
@@ -312,8 +316,9 @@ after a dropped connection never duplicates.
 file, not IndexedDB)
 
 - `catalog.db` — SQLite-WASM database in OPFS: `drinks`, `producers`, FTS5 index. Search = FTS5
-  queries against the local copy, with a category filter. Falls back to simple normalized-substring
-  LIKE only if FTS fails to initialize.
+  queries against the local copy, with a category filter. The snapshot holds live rows only, so its
+  tables carry no active/merged or normalized-name columns; the LIKE fallback (used only if FTS fails
+  to initialize) is therefore a plain case-insensitive substring of the name.
 - `outbox` — queued check-ins, deletes, and offline-created drinks/producers:
   `{ id, op: 'checkin'|'delete'|'drink'|'producer', payload, created_at, status: 'pending'|'sent'|'stuck', last_error }`
   (IndexedDB). **Photo bytes are held in IndexedDB alongside the queued check-in**; on reconnect the
@@ -343,8 +348,10 @@ file, not IndexedDB)
 
 - PWA must be installed to Home Screen for reliable storage; show a one-time install hint on iOS (no
   `beforeinstallprompt` there).
-- Use the single-threaded SQLite-WASM build (no SharedArrayBuffer), so no COOP/COEP headers are
-  required at all.
+- Use the single-threaded SQLite-WASM build. It still blocks its OPFS VFS on `Atomics.wait()`,
+  which a browser allows only on a cross-origin-isolated page, so every response carries
+  `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. Every
+  resource the app loads is same-origin, so `require-corp` blocks nothing.
 - No Background Sync API reliance; the flush-on-open pattern above is the mechanism.
 
 ## 7. Deployment

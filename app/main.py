@@ -137,6 +137,18 @@ def create_app() -> FastAPI:
                 set_session_cookie(response, session_id, secure=settings.secure_cookies)
         return response
 
+    @app.middleware("http")
+    async def cross_origin_isolation(request: Request, call_next):
+        """COOP/COEP make the page cross-origin isolated, which SQLite-WASM's
+        OPFS VFS requires: it blocks on Atomics.wait(), and a browser only
+        allows that on an isolated page (design.md §2). Every resource this
+        app loads is same-origin, so require-corp costs nothing — there is no
+        cross-origin subresource to block."""
+        response = await call_next(request)
+        response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        response.headers["Cross-Origin-Embedder-Policy"] = "require-corp"
+        return response
+
     # Error rendering (flows.md: error & edge states): HTML pages get HTML,
     # the JSON API (M3+) keeps machine-readable errors.
     def _is_api(request: Request) -> bool:

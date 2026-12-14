@@ -65,3 +65,14 @@ def test_offline_page(client):
 def test_pages_load_the_pwa_glue(client):
     html = client.get("/login").text
     assert '<script src="/static/js/pwa.js" defer></script>' in html
+
+
+def test_responses_are_cross_origin_isolated(client):
+    """SQLite-WASM's OPFS VFS blocks on Atomics.wait(), which a browser only
+    allows on a cross-origin-isolated page (design.md §2/§6). Every response
+    carries COOP/COEP so the offline catalog can use OPFS; every resource the
+    app loads is same-origin, so require-corp blocks nothing."""
+    for path in ("/login", "/static/css/app.css", "/manifest.webmanifest"):
+        response = client.get(path)
+        assert response.headers["cross-origin-opener-policy"] == "same-origin", path
+        assert response.headers["cross-origin-embedder-policy"] == "require-corp", path
