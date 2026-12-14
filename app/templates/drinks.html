@@ -9,8 +9,8 @@
 <ul class="catalog-list">
   {% for drink in drinks %}
   <li>
-    <a href="/drinks/{{ drink.id }}">{{ drink.name }}</a>
-    — <a href="/producers/{{ drink.producer.id }}">{{ drink.producer.name }}</a>,
+    <a href="/drinks/{{ drink.name|slug }}">{{ drink.name }}</a>
+    — <a href="/producers/{{ drink.producer.name|slug }}">{{ drink.producer.name }}</a>,
     {{ drink.category }}
   </li>
   {% endfor %}

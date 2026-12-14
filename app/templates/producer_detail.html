@@ -24,7 +24,7 @@
   <ul class="catalog-list">
     {% for drink in drinks %}
     <li>
-      <a href="/drinks/{{ drink.id }}">{{ drink.name }}</a>
+      <a href="/drinks/{{ drink.name|slug }}">{{ drink.name }}</a>
       — {{ drink.category }}{% if drink.style %}, {{ drink.style }}{% endif %}
     </li>
     {% endfor %}

@@ -312,7 +312,8 @@ syncs; the later sync reconciles by the same client-generated id (an upsert, no 
 
 ### Drink detail (M1)
 
-**Entry:** tap a drink from search · from a check-in on the timeline · from a producer page.
+**Entry:** tap a drink from search · from a check-in on the timeline · from a producer page · a
+slug URL — `/drinks/miller-high-life` or `/producers/miller-brewing/miller-high-life`.
 
 **Happy path:**
 
@@ -329,12 +330,16 @@ syncs; the later sync reconciles by the same client-generated id (an upsert, no 
 - **Offline:** cached page (stale-while-revalidate).
 - **Permission:** the check-in list is login-gated; a logged-out visitor sees the header + stats and a
   "log in to see check-ins" note. See [Privacy model](#privacy-model).
+- **Ambiguous slug:** two producers share the drink name → redirect to the search page with the
+  name; the user picks.
+- **Merged:** a slug URL for a merged drink or producer 404s; the M4 merge tool owes slug redirects
+  to the merge targets.
 
 **Exit:** tap a check-in → [check-in detail](#check-in-detail-m1) · tap "Log a drink" → check-in.
 
 ### Producer detail (M1)
 
-**Entry:** tap a producer from search · from a drink page.
+**Entry:** tap a producer from search · from a drink page · a slug URL — `/producers/miller-brewing`.
 
 **Happy path:**
 

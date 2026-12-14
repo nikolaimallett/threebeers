@@ -7,7 +7,7 @@
 <h1>Check-in</h1>
 <p>This check-in was deleted.</p>
 {% else %}
-<h1><a href="/drinks/{{ drink.id }}">{{ drink.name }}</a></h1>
+<h1><a href="/drinks/{{ drink.name|slug }}">{{ drink.name }}</a></h1>
 
 <p>
   {% if checkin_user %}

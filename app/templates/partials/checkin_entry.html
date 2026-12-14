@@ -5,7 +5,7 @@
   deleted user
   {% endif %}
   {% if show_drink %}
-  · <a href="/drinks/{{ entry.drink.id }}">{{ entry.drink.name }}</a>
+  · <a href="/drinks/{{ entry.drink.name|slug }}">{{ entry.drink.name }}</a>
   {% endif %}
   {% if entry.checkin.rating is not none %} · {{ entry.checkin.rating | format_rating }}{% endif %}
   {% if entry.checkin.venue %} · {{ entry.checkin.venue }}{% endif %}

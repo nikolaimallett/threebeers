@@ -111,8 +111,7 @@ def test_producer_create_duplicate_prompt(signed_up_client, db, extract_csrf):
     )
     assert response.status_code == 200
     assert "use it instead?" in response.text
-    existing = db.scalar(select(Producer))
-    assert f"/producers/{existing.id}" in response.text
+    assert "/producers/test-brewery" in response.text  # the use-it-instead link, by slug
     assert db.scalar(select(func.count()).select_from(Producer)) == 1
 
 
@@ -611,7 +610,7 @@ def test_drink_detail_stats_and_list(signed_up_client, db, drink, seed_checkin):
     assert "Tasty." in response.text
     assert "/u/tester" in response.text
     # The entries omit the drink link on the drink's own page.
-    assert f"/drinks/{drink.id}" not in response.text
+    assert "/drinks/test-beer" not in response.text
 
 
 def test_drink_detail_logged_out_sees_stats_and_login_note(client, drink, seed_checkin):
@@ -623,7 +622,7 @@ def test_drink_detail_logged_out_sees_stats_and_login_note(client, drink, seed_c
     assert response.status_code == 200
     assert "1 check-in" in response.text
     assert "3.5 average" in response.text
-    assert f'href="/login?next=/drinks/{drink.id}"' in response.text
+    assert 'href="/login?next=/drinks/test-beer"' in response.text
     assert "to see check-ins" in response.text
     assert "/u/" not in response.text  # no entries
 
@@ -835,7 +834,7 @@ def test_drinks_index_lists_live_drinks_sorted(client, db):
     assert response.status_code == 200
     assert response.text.index("Alpha") < response.text.index("Zeta")
     assert "Merged One" not in response.text
-    assert f"/producers/{producer.id}" in response.text
+    assert "/producers/test-brewery" in response.text  # the producer link, by slug
 
 
 def test_drinks_index_empty(client):
@@ -866,10 +865,10 @@ def test_producers_index_empty(client):
 
 def test_producer_detail_lists_drinks(signed_up_client, db, create_producer):
     producer = create_producer()
-    drink = _make_drink(db, producer, "Test Beer", style="Pale Ale")
+    _make_drink(db, producer, "Test Beer", style="Pale Ale")
     page = signed_up_client.get(f"/producers/{producer.id}")
     assert page.status_code == 200
-    assert f"/drinks/{drink.id}" in page.text
+    assert "/drinks/test-beer" in page.text  # the drink link, by slug
     assert "Test Beer" in page.text
     assert "beer" in page.text
     assert "Pale Ale" in page.text

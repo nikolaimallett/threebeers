@@ -38,7 +38,7 @@ def test_timeline_shows_entries(signed_up_client, db, drink, seed_checkin):
         note="older-note",
     )
     response = signed_up_client.get("/")
-    assert f"/drinks/{drink.id}" in response.text
+    assert "/drinks/test-beer" in response.text  # the drink link, by slug
     assert "/u/tester" in response.text  # the user link
     assert "3.5" in response.text  # the rating, number-only
     assert "Tasty." in response.text

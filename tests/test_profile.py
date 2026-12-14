@@ -73,7 +73,7 @@ def test_profile_stats_count_live_checkins(signed_up_client, db, tester, drink, 
 def test_profile_entry_fields(signed_up_client, db, tester, drink, seed_checkin):
     seed_checkin(drink, user_id=tester.id, rating=7, note="Tasty.", venue="Home")
     response = signed_up_client.get("/u/tester")
-    assert f"/drinks/{drink.id}" in response.text
+    assert "/drinks/test-beer" in response.text  # the drink link, by slug
     assert "/u/tester" in response.text  # the user link
     assert "3.5" in response.text  # the rating, number-only
     assert "Tasty." in response.text
