@@ -7,7 +7,6 @@ the server resolves to a unique drink; JS layers the picker on top. Photos
 ride along as multipart uploads — the form still posts without JS.
 """
 
-import logging
 from urllib.parse import quote
 
 from fastapi import (
@@ -28,6 +27,8 @@ from app.catalog import normalize_name
 from app.checkins import (
     find_drinks_by_name,
     rating_to_stored,
+    remove_checkin_photo_files,
+    soft_delete_checkin,
     validate_rating,
 )
 from app.db import get_db
@@ -36,8 +37,6 @@ from app.photos import PhotoError, ProcessedPhoto, process_photo
 from app.search import search_catalog
 from app.security import get_current_user, verify_csrf_token
 from app.util import format_timestamp, new_id, utcnow_iso
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -288,24 +287,11 @@ def checkin_delete(
         raise HTTPException(status_code=403, detail="You can only delete your own check-ins.")
 
     # Soft delete: rows are never hard-deleted or edited (design.md §4).
-    checkin.deleted = 1
     # Photo files and rows are removed immediately — the content is
     # genuinely gone, matching the privacy stance (flows.md: photo
-    # lifecycle). Rows commit first; file removal is best effort. The
-    # paths are captured before the rows go away: a deleted instance can
-    # no longer be loaded.
-    photo_rows = list(db.scalars(select(Photo).where(Photo.checkin_id == checkin.id)))
-    photo_paths = [(photo.path, photo.thumb_path) for photo in photo_rows]
-    for photo in photo_rows:
-        db.delete(photo)
-    db.commit()
-    photos_dir = request.app.state.photos_dir
-    for path, thumb_path in photo_paths:
-        for relative in (path, thumb_path):
-            try:
-                (photos_dir.parent / relative).unlink(missing_ok=True)
-            except OSError:
-                logger.warning("Could not remove photo file %s", relative)
+    # lifecycle). The shared helpers keep this path and the API's identical.
+    photo_paths = soft_delete_checkin(db, checkin)
+    remove_checkin_photo_files(request.app.state.photos_dir, photo_paths)
     return RedirectResponse(f"/checkins/{checkin_id}", status_code=303)
 
 

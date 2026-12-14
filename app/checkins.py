@@ -6,7 +6,9 @@ them to integers 0-10 (7 == 3.5). 0 is the valid floor ("didn't like it");
 NULL means no rating.
 """
 
+import logging
 import math
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -81,3 +83,33 @@ def format_rating(stored: int) -> str:
     """Stored half-step integer -> displayed number: 7 -> '3.5', 6 -> '3'
     (flows.md: check-in — number-only display, no star widget)."""
     return f"{stored / 2:g}"
+
+
+def soft_delete_checkin(db: Session, checkin: Checkin) -> list[tuple[str, str]]:
+    """Tombstone a check-in and remove its photo rows (design.md §4: rows are
+    never hard-deleted or edited; flows.md: photo files are removed on
+    delete). Commits, then returns the (path, thumb_path) pairs whose files
+    the caller must delete — the rows are gone, so the paths have to be
+    captured first. Shared by the HTML delete route and the API, so the two
+    can't drift."""
+    checkin.deleted = 1
+    photo_rows = list(db.scalars(select(Photo).where(Photo.checkin_id == checkin.id)))
+    paths = [(photo.path, photo.thumb_path) for photo in photo_rows]
+    for photo in photo_rows:
+        db.delete(photo)
+    db.commit()
+    return paths
+
+
+def remove_checkin_photo_files(photos_dir: Path, paths: list[tuple[str, str]]) -> None:
+    """Delete the stored files behind a soft-deleted check-in. Best effort:
+    a file that is already gone or unwritable is logged, not raised — the
+    tombstone has committed either way."""
+    for path, thumb_path in paths:
+        for relative in (path, thumb_path):
+            try:
+                (photos_dir.parent / relative).unlink(missing_ok=True)
+            except OSError:
+                logging.getLogger(__name__).warning(
+                    "Could not remove photo file %s", relative
+                )

@@ -4,6 +4,7 @@ uvicorn app.main:create_app --factory
 """
 
 import logging
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from app.config import ConfigError, get_settings
 from app.db import make_engine, make_session_factory
 from app.routers import auth
 from app.routers.admin import router as admin_router
+from app.routers.api import router as api_router
 from app.routers.catalog import router as catalog_router
 from app.routers.checkins import router as checkins_router
 from app.routers.search import router as search_router
@@ -79,6 +81,12 @@ def create_app() -> FastAPI:
     # /data volume holds threebeers.db, photos/, snapshot/).
     app.state.photos_dir = Path(settings.db_path).parent / "photos"
     app.state.photos_dir.mkdir(parents=True, exist_ok=True)
+    # The catalog snapshot cache (design.md §5, §7): one prebuilt SQLite file,
+    # rebuilt on request when its watermark trails the database's. The lock
+    # serializes builds so concurrent requests never interleave a write.
+    app.state.snapshot_dir = Path(settings.db_path).parent / "snapshot"
+    app.state.snapshot_dir.mkdir(parents=True, exist_ok=True)
+    app.state.snapshot_lock = threading.Lock()
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
     # Every template can call {{ csrf_token() }} for a fresh hidden form field;
@@ -164,4 +172,5 @@ def create_app() -> FastAPI:
     app.include_router(search_router)
     app.include_router(timeline_router)
     app.include_router(users_router)
+    app.include_router(api_router)
     return app
