@@ -394,6 +394,13 @@ barcode scanning (vendored JS lib) · external-source proxy (Open Food Facts / T
 to be evaluated) · provenance fields on drinks/producers (`barcode`, `source`, `external_id`) ·
 barcode dedupe criterion · scan → pull in drink → rate flow.
 
+**Cross-cutting — release notes**
+
+Each release ends with hand-written release notes in `CHANGELOG.md`: a short entry per version (a
+version bundles the milestones it ships — 0.2.0 is M1 + M2), in plain prose — what a user can
+notice, plus anything an operator must do (env vars, migrations, data). Written in the commit that
+cuts the release.
+
 > Standing rule: each milestone ends in a working, committed state with tests passing.
 
 ## 10. Conventions for coding agents
@@ -409,6 +416,8 @@ barcode dedupe criterion · scan → pull in drink → rate flow.
 - Keep the dependency list short. Every new dependency is a decision, not a default. The vendored
   SQLite-WASM binary is the one exception; pin its version in the repo and note it here when bumped.
 - Migrations: one Alembic revision per schema change, never edit a pushed migration.
+- Release notes: `CHANGELOG.md` gets an entry in the commit that cuts each release; hand-written
+  and plain — what changed, what an operator must do.
 - Do not introduce: npm, bundlers, CSS frameworks with build steps (plain CSS or a single vendored
   file), ORM-free SQL outside Alembic and the snapshot builder, background task queues (nothing in v1
   needs one).
