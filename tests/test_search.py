@@ -264,3 +264,36 @@ def test_fts_search_excludes_merged_producer(migrated_app, migrated_client):
 def test_fts_search_is_public(migrated_client):
     response = migrated_client.get("/search", params={"q": "pale"})
     assert response.status_code == 200
+
+
+def test_fts_search_matches_partial_tokens(migrated_app, migrated_client):
+    # Each typed token is a prefix query: "mill" finds "Miller Lite". The
+    # check-in picker leans on this so a partial name never sends the user
+    # to create a drink that already exists.
+    with migrated_app.state.session_factory() as db:
+        _, drink = _seed_catalog(db, producer_name="Miller Brewing", drink_name="Miller Lite")
+    response = migrated_client.get("/search", params={"q": "mill"})
+    assert f"/drinks/{drink.id}" in response.text
+    # Multiple tokens AND together, each as a prefix.
+    response = migrated_client.get("/search", params={"q": "mill lit"})
+    assert f"/drinks/{drink.id}" in response.text
+
+
+def test_fts_search_prefix_keeps_punctuation_safe(migrated_app, migrated_client):
+    # The apostrophe stays inside the quoted phrase; the star sits outside
+    # it. (Punctuation-only queries never reach the engine: normalize_name
+    # empties them first, and the search page prompts instead of searching.)
+    with migrated_app.state.session_factory() as db:
+        _, drink = _seed_catalog(db, producer_name="O'Brew!", drink_name="O'Brut")
+    response = migrated_client.get("/search", params={"q": "o'b"})
+    assert f"/drinks/{drink.id}" in response.text
+
+
+def test_checkin_pick_finds_partial_name(migrated_app, migrated_client):
+    # The user-facing shape of the fix: a partial name in the picker finds
+    # the drink instead of offering to create a duplicate.
+    with migrated_app.state.session_factory() as db:
+        _seed_catalog(db, producer_name="Miller Brewing", drink_name="Miller Lite")
+    response = migrated_client.get("/checkins/pick", params={"q": "mill"})
+    assert "Miller Lite" in response.text
+    assert "No matches." not in response.text

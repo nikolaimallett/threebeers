@@ -275,7 +275,8 @@ a drink page · the first-run CTA.
 
 **Engine (shared by both surfaces):** FTS5 over two indexes — **drinks** (name, producer name, style)
 and **producers** (name) — plus a normalized-substring **LIKE** fallback if FTS5 fails to initialize
-(`design.md` §6).
+(`design.md` §6). FTS matches each typed token as a **prefix** query — "mill" finds "Miller Lite" —
+so partial names work.
 
 **Surface 1 — search page** (`GET /search?q=&category=`), server-rendered:
 
