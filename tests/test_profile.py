@@ -148,6 +148,13 @@ def test_profile_page_garbage_falls_back_to_first(
 # --- the activity grid ------------------------------------------------------------------
 
 
+def test_profile_grid_is_weekday_rows(signed_up_client):
+    # GitHub-style (flows.md: profile): seven weekday rows, one column per
+    # week — the grid stays wide and short instead of a tall column.
+    response = signed_up_client.get("/u/tester")
+    assert response.text.count("<tr>") == 7
+
+
 def test_profile_grid_levels(signed_up_client, db, tester, drink, seed_checkin):
     seed_checkin(drink, user_id=tester.id)  # one check-in today -> level 1
     response = signed_up_client.get("/u/tester")
