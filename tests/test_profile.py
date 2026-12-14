@@ -1,7 +1,7 @@
 """Profile (flows.md: profile): identity, stats, activity grid, and
 check-in history."""
 
-from datetime import date
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import select
@@ -144,7 +144,7 @@ def test_profile_grid_levels(signed_up_client, db, tester, drink, seed_checkin):
     seed_checkin(drink, user_id=tester.id)  # one check-in today -> level 1
     response = signed_up_client.get("/u/tester")
     assert 'class="l1"' in response.text
-    today = date.today().isoformat()
+    today = datetime.now(UTC).date().isoformat()
     assert f'title="{today}: 1 check-in"' in response.text
 
 

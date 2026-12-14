@@ -1,0 +1,156 @@
+/* Service worker (design.md §6): precache the app shell, serve navigations
+   stale-while-revalidate, fall back to offline.html when offline and uncached.
+   Bump VERSION whenever the shell changes; activate purges older caches. */
+
+const VERSION = "8";
+const SHELL = `shell-${VERSION}`;
+const OFFLINE_PAGE = "/static/offline.html";
+
+// The app shell. M3 appends the vendored SQLite-WASM binary here.
+const PRECACHE = [
+  "/manifest.webmanifest",
+  "/static/css/app.css",
+  "/static/js/checkin_picker.js",
+  "/static/js/pwa.js",
+  "/static/vendor/htmx.min.js",
+  "/static/icons/icon-192.png",
+  "/static/icons/icon-512.png",
+  "/static/offline.html",
+];
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    Promise.all([
+      caches.open(SHELL).then((cache) => cache.addAll(PRECACHE)),
+      self.skipWaiting(),
+    ])
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(keys.filter((key) => key !== SHELL).map((key) => caches.delete(key)))
+      )
+      .then(() => self.clients.claim())
+      .then(cacheOpenPages)
+      .catch(() => {
+        // Offline at activation: nothing to fetch; keep going.
+      })
+  );
+});
+
+self.addEventListener("fetch", (event) => {
+  const { request } = event;
+  const url = new URL(request.url);
+
+  // Never touch writes or the JSON API (design.md §6).
+  if (request.method !== "GET" || url.pathname.startsWith("/api/")) {
+    return;
+  }
+  // Auth pages are never cached (design.md §6).
+  if (url.pathname === "/login" || url.pathname === "/signup") {
+    return;
+  }
+
+  if (request.mode === "navigate") {
+    event.respondWith(navigation(plain(request)));
+  } else if (url.pathname.startsWith("/static/")) {
+    event.respondWith(staleWhileRevalidate(plain(request)));
+  }
+});
+
+// The FetchEvent's request carries mode "navigate", which the fetch/Cache
+// APIs handle differently than the plain requests we write the cache with.
+// A normalized Request from the same URL keys identically (mode is not part
+// of the cache key) and writes reliably.
+function plain(request) {
+  return new Request(request.url, { method: request.method });
+}
+
+// Serve the cached page if we have one and refresh in the background; on a
+// cold miss, fetch and store the fresh response so the next visit — or an
+// offline visit — has it. Fetch failures fall back to offline.html.
+function navigation(request) {
+  return caches.match(request).then((cached) => {
+    if (cached) {
+      revalidate(request);
+      return cached;
+    }
+    return fetch(request)
+      .then((response) => {
+        store(request, response);
+        if (response.redirected) {
+          // The fetch followed a redirect (e.g. a login bounce). Returning
+          // the followed response fails the navigation; issue the redirect
+          // ourselves so the browser processes it natively.
+          return Response.redirect(response.url, 303);
+        }
+        return response;
+      })
+      .catch(() => caches.match(OFFLINE_PAGE));
+  });
+}
+
+function staleWhileRevalidate(request) {
+  return caches.match(request).then((cached) => {
+    if (cached) {
+      revalidate(request);
+      return cached;
+    }
+    return fetch(request).then((response) => {
+      store(request, response);
+      return response;
+    });
+  });
+}
+
+// Store a fresh response unless it is an error or a login bounce: the page
+// is stale or the session is gone, and a cached copy would outlive it.
+function store(request, response) {
+  if (!response.ok || response.redirected) {
+    return;
+  }
+  // Clone synchronously: the caller hands the original back to the page
+  // immediately, and cloning an already-used body throws.
+  const copy = response.clone();
+  caches.open(SHELL).then((cache) => cache.put(request, copy));
+}
+
+// Refresh the cached copy in the background. An error or a login bounce means
+// the cached copy is stale or the session is gone: drop it, so a logged-out
+// browser stops serving the previous session's pages (design.md §6).
+function revalidate(request) {
+  fetch(request)
+    .then((response) => {
+      if (!response.ok || response.redirected) {
+        return caches.open(SHELL).then((cache) => cache.delete(request));
+      }
+      return store(request, response);
+    })
+    .catch(() => {
+      // Offline right now: keep the cached copy.
+    });
+}
+
+// A version that activates takes over tabs opened before it existed: nothing
+// has cached those pages yet. Fetch and store them now so "recently visited
+// pages open offline" holds from the first takeover. Auth pages stay uncached
+// (design.md §6).
+function cacheOpenPages() {
+  return self.clients.matchAll().then((clients) =>
+    Promise.all(
+      clients
+        .filter((client) => {
+          const { pathname } = new URL(client.url);
+          return pathname !== "/login" && pathname !== "/signup";
+        })
+        .map((client) => {
+          const request = new Request(client.url);
+          return fetch(request).then((response) => store(request, response));
+        })
+    )
+  );
+}

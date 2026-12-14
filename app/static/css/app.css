@@ -124,6 +124,19 @@ button {
   align-items: baseline;
 }
 
+.install-hint {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  align-items: center;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.3);
+}
+
+.install-hint[hidden] {
+  display: none;
+}
+
 .inline {
   display: inline;
 }

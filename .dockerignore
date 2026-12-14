@@ -1,0 +1,16 @@
+# Everything the runtime image does not need.
+.git
+.gitignore
+.env
+.venv
+.pytest_cache
+.ruff_cache
+__pycache__
+*.py[codz]
+data/
+tests/
+tools/
+design.md
+flows.md
+UI.md
+agents.md

@@ -4,6 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}threebeers{% endblock %}</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="theme-color" content="#92400e">
+  <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
   <link rel="stylesheet" href="/static/css/app.css">
 </head>
 <body>
@@ -28,9 +31,15 @@
       {% endif %}
     </nav>
   </header>
+  <aside class="install-hint" id="install-hint" hidden>
+    <span id="install-hint-text"></span>
+    <button id="install-hint-install" type="button" hidden>Install</button>
+    <button id="install-hint-dismiss" type="button" class="link-button">Not now</button>
+  </aside>
   <main>
     {% block content %}{% endblock %}
   </main>
   <script src="/static/vendor/htmx.min.js" defer></script>
+  <script src="/static/js/pwa.js" defer></script>
 </body>
 </html>

@@ -47,8 +47,19 @@
     if (!item) {
       return;
     }
+    // A pick ends the search: cancel the pending debounce and drop any
+    // in-flight response, so stale results cannot reappear over it.
+    clearTimeout(timer);
+    sequence += 1;
     drinkId.value = item.getAttribute("data-drink-id");
     search.value = item.getAttribute("data-drink-name");
     results.innerHTML = "";
   });
+
+  // A form re-rendered after a failed submit carries the typed name without
+  // a selection: search it once on load, so the right drink is a click away
+  // instead of a dead end.
+  if (search.value.trim() && !drinkId.value) {
+    searchCatalog();
+  }
 })();

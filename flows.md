@@ -20,6 +20,7 @@ Flow list:
 | Auth & account (M1) | signup · login/logout/session · first-run · account settings · admin area |
 | Core loop (M1) | check-in · create drink · create producer · search · drink detail · producer detail · check-in detail · timeline · profile |
 | Community (M4) | follow/unfollow · admin merge · Untappd import |
+| PWA (M2) | install prompt |
 | Cross-cutting | privacy model · photo lifecycle · error & edge states |
 
 ---
@@ -218,11 +219,16 @@ a drink page · the first-run CTA.
 **Variants:**
 
 - **Error:** drink not found → offer **"Create this drink"** inline (jumps to the drink-creation
-  flow, then returns here with the drink filled in); photo wrong format / too large → inline error,
-  form preserved; validation error (e.g. empty drink) → inline error, form preserved.
+  flow, then returns here with the drink filled in); a drink error that keeps the typed name comes
+  back searching it once, so the right drink is a click away; photo wrong format / too large →
+  inline error, form preserved; validation error (e.g. empty drink) → inline error, form preserved.
 - **Offline:** outbox + "queued" banner; flushes on reconnect (`design.md` §6).
 
 **Exit:** timeline showing the new check-in (or a "queued" indicator).
+
+**Notes:**
+- The rating is planned to become a slider (especially on mobile) — a deferred decision that
+  revisits the "shown as a number" line above. See [Deferred decisions](#deferred-decisions).
 
 ### Create drink (M1)
 
@@ -407,6 +413,27 @@ syncs; the later sync reconciles by the same client-generated id (an upsert, no 
 - **Profile pics are generated algorithmically, custom-built** — no existing library. The exact
   algorithm is deferred and will be fleshed out separately; it's self-contained and won't disturb the
   rest of the model.
+
+---
+
+## Install prompt (M2)
+
+**Entry:** every page, as a one-line bar under the header, until the app is
+installed or the hint is dismissed.
+
+**Happy path:**
+
+1. A visitor who has neither installed nor dismissed the app sees the hint.
+2. Android/desktop: the browser offers its install prompt and the hint shows an
+   **Install** button that triggers it. iOS has no such event, so the hint
+   instead spells out the steps: Share → Add to Home Screen (`design.md` §6).
+3. **Not now** dismisses the hint for good; installing dismisses it too.
+
+**Variants:**
+
+- **Installed (standalone display mode):** the hint never shows.
+- **Dismissed:** never shows again (remembered in the browser).
+- **No JS:** the hint stays hidden; nothing changes.
 
 ---
 
@@ -611,3 +638,17 @@ decided:*
   one routine now** so a barcode criterion is a one-place change later.
 
 This sketch will be fleshed into full flows before M5 is built.
+
+---
+
+## Deferred decisions
+
+Product notes kept for later. Each lands in the flow it belongs to when its turn comes; remove
+the note then.
+
+- **Check-in rating as a slider** (especially on mobile). The form currently shows the rating as
+  a number and works with JS disabled ([Check-in](#check-in-m1); `design.md` §4). A slider
+  collides with that line: a native range input posts without JS, but showing the live value
+  needs JS. Revisit the contract when doing it.
+- **Add buttons on the Drinks and Producers index pages.** The "add a drink" / "add a producer"
+  links exist only in the empty state today; both pages should always offer creation.

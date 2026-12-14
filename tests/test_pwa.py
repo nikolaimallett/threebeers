@@ -1,0 +1,67 @@
+"""PWA shell: the manifest and installability meta (design.md §8) and the
+service worker (design.md §6)."""
+
+import json
+import re
+
+
+def test_manifest_route(client):
+    response = client.get("/manifest.webmanifest")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/manifest+json")
+    manifest = json.loads(response.text)
+    assert manifest["name"] == "threebeers"
+    assert manifest["start_url"] == "/"
+    assert manifest["scope"] == "/"
+    assert manifest["display"] == "standalone"
+    assert manifest["theme_color"]
+    sizes = {icon["sizes"] for icon in manifest["icons"]}
+    assert {"192x192", "512x512"} <= sizes
+    assert any("maskable" in icon.get("purpose", "") for icon in manifest["icons"])
+
+
+def test_manifest_icons_resolve_and_are_pngs(client):
+    manifest = json.loads(client.get("/manifest.webmanifest").text)
+    for icon in manifest["icons"]:
+        response = client.get(icon["src"])
+        assert response.status_code == 200
+        assert response.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_pages_wire_the_manifest(client):
+    html = client.get("/login").text
+    assert '<link rel="manifest" href="/manifest.webmanifest">' in html
+    assert '<meta name="theme-color"' in html
+    assert '<link rel="apple-touch-icon"' in html
+
+
+def test_service_worker_route(client):
+    response = client.get("/sw.js")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/javascript")
+    # An updated sw.js is how shell updates land: the browser must never
+    # serve a stale copy from its own cache.
+    assert response.headers["cache-control"] == "no-cache"
+
+
+def test_precached_urls_resolve(client):
+    """A precache entry that 404s fails the SW install atomically
+    (cache.addAll), so the list is checked against the running app."""
+    sw = client.get("/sw.js").text
+    block = sw.split("const PRECACHE = [", 1)[1].split("];", 1)[0]
+    urls = re.findall(r'"(/[^"]+)"', block)
+    assert "/manifest.webmanifest" in urls
+    assert "/static/offline.html" in urls
+    for url in urls:
+        assert client.get(url).status_code == 200
+
+
+def test_offline_page(client):
+    response = client.get("/static/offline.html")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+
+
+def test_pages_load_the_pwa_glue(client):
+    html = client.get("/login").text
+    assert '<script src="/static/js/pwa.js" defer></script>' in html
