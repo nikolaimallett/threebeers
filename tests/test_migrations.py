@@ -6,9 +6,11 @@ from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from sqlalchemy import create_engine, inspect
+from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import Base
+from app.models import Base, Drink, Producer
+from app.search import search_catalog
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -141,3 +143,71 @@ def test_search_indexes_and_triggers(tmp_path, monkeypatch):
     inspector = inspect(engine)
     assert not {"drinks_fts", "producers_fts"} & set(inspector.get_table_names())
     get_settings.cache_clear()
+
+
+def test_search_index_backfill(tmp_path, monkeypatch):
+    """Rows that predate the FTS indexes are indexed by the backfill (0004).
+
+    0003 creates the indexes and their triggers but never sees rows that
+    already existed: a catalog with drinks at upgrade time stayed invisible
+    to picker and search while the dedupe routine — reading the core tables —
+    found it. The backfill rebuilds both indexes from the core tables."""
+    db_path = tmp_path / "backfill.db"
+    monkeypatch.setenv("THREEBEERS_DB_PATH", str(db_path))
+    get_settings.cache_clear()
+    monkeypatch.chdir(REPO_ROOT)
+
+    engine = create_engine(f"sqlite:///{db_path}")
+    with engine.connect() as connection:
+        modules = [row[0] for row in connection.exec_driver_sql("PRAGMA module_list")]
+    if "fts5" not in modules:
+        pytest.skip("this SQLite build has no FTS5")
+
+    # Seed the catalog in the 0002 state: rows with no indexes to feed.
+    command.upgrade(Config("alembic.ini"), "0002")
+    with Session(engine) as db:
+        db.add(
+            Producer(
+                id="producer-1",
+                name="Miller Brewing",
+                name_norm="miller brewing",
+                kind="brewery",
+                created_by="seed",
+                created_at="2026-12-13T00:00:00+00:00",
+            )
+        )
+        db.commit()
+        db.add(
+            Drink(
+                id="drink-1",
+                name="Miller Lite",
+                name_norm="miller lite",
+                producer_id="producer-1",
+                category="beer",
+                created_by="seed",
+                created_at="2026-12-13T00:00:00+00:00",
+            )
+        )
+        db.commit()
+
+    # 0003 creates the (empty) indexes; 0004 backfills them.
+    command.upgrade(Config("alembic.ini"), "head")
+    with engine.connect() as connection:
+        drinks_indexed = connection.exec_driver_sql("SELECT COUNT(*) FROM drinks_fts").scalar()
+        producers_indexed = connection.exec_driver_sql(
+            "SELECT COUNT(*) FROM producers_fts"
+        ).scalar()
+    assert (drinks_indexed, producers_indexed) == (1, 1)
+
+    # The repair is what the app sees: the search engine finds the old rows.
+    with Session(engine) as db:
+        results = search_catalog(db, "miller")
+    assert [hit.name for hit in results.drinks] == ["Miller Lite"]
+    assert [hit.name for hit in results.producers] == ["Miller Brewing"]
+
+    # Re-running the cycle keeps the repair exact (the rebuild is idempotent).
+    command.downgrade(Config("alembic.ini"), "0002")
+    command.upgrade(Config("alembic.ini"), "head")
+    with engine.connect() as connection:
+        drinks_indexed = connection.exec_driver_sql("SELECT COUNT(*) FROM drinks_fts").scalar()
+    assert drinks_indexed == 1
