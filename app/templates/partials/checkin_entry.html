@@ -9,7 +9,7 @@
   {% endif %}
   {% if entry.checkin.rating is not none %} · {{ entry.checkin.rating | format_rating }}{% endif %}
   {% if entry.checkin.venue %} · {{ entry.checkin.venue }}{% endif %}
-  · {{ entry.when }}
+  · <a href="/checkins/{{ entry.checkin.id }}">{{ entry.when }}</a>
   {% if entry.checkin.note %}
   <br>{{ entry.checkin.note }}
   {% endif %}

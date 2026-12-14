@@ -47,6 +47,14 @@ def test_timeline_shows_entries(signed_up_client, db, drink, seed_checkin):
     assert response.text.index("Tasty.") < response.text.index("older-note")
 
 
+def test_timeline_entry_links_checkin_detail(signed_up_client, db, drink, seed_checkin):
+    # flows.md: tap an entry -> check-in detail; the timestamp is the link.
+    user = db.scalar(select(User))
+    checkin = seed_checkin(drink, user_id=user.id)
+    response = signed_up_client.get("/")
+    assert f'href="/checkins/{checkin.id}"' in response.text
+
+
 def test_timeline_hides_deleted(signed_up_client, db, drink, seed_checkin):
     user = db.scalar(select(User))
     seed_checkin(drink, user_id=user.id, note="live")

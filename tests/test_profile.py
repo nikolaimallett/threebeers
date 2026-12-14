@@ -80,6 +80,14 @@ def test_profile_entry_fields(signed_up_client, db, tester, drink, seed_checkin)
     assert "Home" in response.text
 
 
+def test_profile_entry_links_checkin_detail(signed_up_client, db, tester, drink, seed_checkin):
+    # The shared entry partial links the timestamp on every list (flows.md:
+    # timeline — tap an entry -> check-in detail).
+    checkin = seed_checkin(drink, user_id=tester.id)
+    response = signed_up_client.get("/u/tester")
+    assert f'href="/checkins/{checkin.id}"' in response.text
+
+
 def test_profile_history_newest_first(signed_up_client, db, tester, drink, seed_checkin):
     # Markers are suffixes: "older" alone collides with the word
     # "placeholder" in the header search input.
