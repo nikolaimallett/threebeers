@@ -12,6 +12,12 @@
 
 {% if producer.notes %}<p>{{ producer.notes }}</p>{% endif %}
 
+{% if checkin_count %}
+<p>
+  {{ avg_display }} average from {{ checkin_count }} check-in{{ "s" if checkin_count != 1 else "" }}
+</p>
+{% endif %}
+
 {% if drinks %}
 <section>
   <h2>Drinks</h2>

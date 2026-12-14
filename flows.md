@@ -339,8 +339,10 @@ syncs; the later sync reconciles by the same client-generated id (an upsert, no 
 **Happy path:**
 
 1. Header: producer name · kind · location · notes.
-2. List of that producer's drinks (name · category · style).
-3. **"Add a drink"** CTA → drink creation with this producer pre-filled.
+2. **Stats line:** average rating + rated check-in count (if any), pooled over the producer's
+   live drinks.
+3. List of that producer's drinks (name · category · style).
+4. **"Add a drink"** CTA → drink creation with this producer pre-filled.
 
 **Variants:**
 

@@ -159,6 +159,71 @@ def test_producer_detail_links_to_drink_form(signed_up_client, create_producer):
     assert f"/drinks/new?producer_id={producer.id}" in page.text
 
 
+# --- producer stats -------------------------------------------------------------------
+
+
+def test_producer_detail_average_pooled_over_drinks(
+    signed_up_client, db, producer, drink, seed_checkin
+):
+    # The average pools over the producer's drinks: (3.5 + 4.5) / 2 = 4.
+    other = Drink(
+        id=new_id(),
+        name="Test Lager",
+        name_norm="test lager",
+        producer_id=producer.id,
+        category="beer",
+        created_by="seed",
+        created_at=utcnow_iso(),
+    )
+    db.add(other)
+    db.commit()
+    seed_checkin(drink, rating=7)  # 3.5
+    seed_checkin(other, rating=9)  # 4.5
+    seed_checkin(other)  # unrated: counts nowhere
+    response = signed_up_client.get(f"/producers/{producer.id}")
+    assert "4 average from 2 check-ins" in response.text
+
+
+def test_producer_detail_average_excludes_deleted_and_other_producers(
+    signed_up_client, db, producer, drink, seed_checkin, create_producer
+):
+    seed_checkin(drink, rating=7)
+    seed_checkin(drink, rating=9, deleted=1)  # deleted: counts nowhere
+    other_producer = create_producer(name="Other Brewery")
+    other_drink = Drink(
+        id=new_id(),
+        name="Test Beer",
+        name_norm="test beer",
+        producer_id=other_producer.id,
+        category="beer",
+        created_by="seed",
+        created_at=utcnow_iso(),
+    )
+    db.add(other_drink)
+    db.commit()
+    seed_checkin(other_drink, rating=1)  # another producer: counts nowhere
+    response = signed_up_client.get(f"/producers/{producer.id}")
+    assert "3.5 average from 1 check-in" in response.text
+
+
+def test_producer_detail_average_excludes_inactive_drinks(
+    signed_up_client, db, producer, drink, seed_checkin
+):
+    seed_checkin(drink, rating=7)
+    drink.active = 0  # simulate a merge (the merge tool is M4)
+    db.commit()
+    response = signed_up_client.get(f"/producers/{producer.id}")
+    assert "average" not in response.text
+
+
+def test_producer_detail_no_stats_line_when_unrated(
+    signed_up_client, db, producer, drink, seed_checkin
+):
+    seed_checkin(drink)  # unrated
+    response = signed_up_client.get(f"/producers/{producer.id}")
+    assert "average" not in response.text
+
+
 # --- drink creation -----------------------------------------------------------
 
 

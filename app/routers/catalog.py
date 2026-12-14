@@ -16,6 +16,7 @@ from app.catalog import (
     find_duplicate_producer,
     live_producers,
     normalize_name,
+    producer_checkin_stats,
     validate_abv,
     validate_category,
     validate_kind,
@@ -181,6 +182,7 @@ def producer_detail(request: Request, producer_id: str, db: Session = Depends(ge
             .order_by(Drink.name)
         )
     )
+    checkin_count, avg = producer_checkin_stats(db, producer_id)
     return request.app.state.templates.TemplateResponse(
         request,
         "producer_detail.html",
@@ -188,6 +190,8 @@ def producer_detail(request: Request, producer_id: str, db: Session = Depends(ge
             "user": get_current_user(request, db),
             "producer": producer,
             "drinks": drinks,
+            "checkin_count": checkin_count,
+            "avg_display": f"{avg:g}" if avg is not None else None,
         },
     )
 
