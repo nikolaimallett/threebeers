@@ -667,6 +667,97 @@ def test_drink_detail_load_more(signed_up_client, db, drink, seed_checkin):
     assert "?page=3" not in response.text
 
 
+# --- slug URLs -------------------------------------------------------------------------
+
+
+def _seed_producer_and_drink(db, producer_name: str, drink_name: str):
+    """A producer + drink row straight through the ORM (the create forms do
+    the same; the slug tests only need the rows)."""
+    producer = Producer(
+        id=new_id(),
+        name=producer_name,
+        name_norm=normalize_name(producer_name),
+        kind="brewery",
+        created_by="seed",
+        created_at=utcnow_iso(),
+    )
+    db.add(producer)
+    db.commit()
+    drink = Drink(
+        id=new_id(),
+        name=drink_name,
+        name_norm=normalize_name(drink_name),
+        producer_id=producer.id,
+        category="beer",
+        created_by="seed",
+        created_at=utcnow_iso(),
+    )
+    db.add(drink)
+    db.commit()
+    return producer, drink
+
+
+def test_drink_detail_by_slug(signed_up_client, drink):
+    response = signed_up_client.get("/drinks/test-beer")
+    assert response.status_code == 200
+    assert "Test Beer" in response.text
+
+
+def test_drink_detail_by_slug_is_case_insensitive(signed_up_client, drink):
+    response = signed_up_client.get("/drinks/Test-Beer")
+    assert response.status_code == 200
+
+
+def test_drink_detail_by_slug_normalizes_punctuation(signed_up_client, db):
+    # Punctuation is stripped without leaving a word behind: "Test Beer!"
+    # normalizes to "test beer", so its slug is "test-beer".
+    _seed_producer_and_drink(db, "Cascade Brewing Co.", "Test Beer!")
+    response = signed_up_client.get("/drinks/test-beer")
+    assert response.status_code == 200
+    assert "Test Beer!" in response.text
+
+
+def test_drink_detail_unknown_slug_404(signed_up_client):
+    assert signed_up_client.get("/drinks/no-such-beer").status_code == 404
+
+
+def test_drink_detail_ambiguous_slug_redirects_to_search(signed_up_client, db):
+    # Two producers, one drink name: the slug can't pick a page, and the
+    # search surface is where the user resolves it.
+    _seed_producer_and_drink(db, "Miller Brewing", "Miller High Life")
+    _seed_producer_and_drink(db, "Other Brewing", "Miller High Life")
+    response = signed_up_client.get("/drinks/miller-high-life", follow_redirects=False)
+    assert response.status_code == 302
+    # The slug goes back to search apart: hyphens were the name's spaces.
+    assert response.headers["location"] == "/search?q=miller%20high%20life"
+    page = signed_up_client.get(response.headers["location"])
+    assert "Miller High Life" in page.text
+
+
+def test_producer_detail_by_slug(signed_up_client, producer):
+    response = signed_up_client.get("/producers/test-brewery")
+    assert response.status_code == 200
+    assert "Test Brewery" in response.text
+
+
+def test_producer_detail_unknown_slug_404(signed_up_client):
+    assert signed_up_client.get("/producers/no-such-brewery").status_code == 404
+
+
+def test_nested_producer_drink_page(signed_up_client, db):
+    _seed_producer_and_drink(db, "Miller Brewing", "Miller High Life")
+    response = signed_up_client.get("/producers/miller-brewing/miller-high-life")
+    assert response.status_code == 200
+    assert "Miller High Life" in response.text
+
+
+def test_nested_producer_drink_wrong_producer_404(signed_up_client, db):
+    _seed_producer_and_drink(db, "Miller Brewing", "Miller High Life")
+    _seed_producer_and_drink(db, "Other Brewing", "Test Beer")
+    response = signed_up_client.get("/producers/other-brewing/miller-high-life")
+    assert response.status_code == 404
+
+
 # --- the centralized dedupe routine -------------------------------------------
 
 

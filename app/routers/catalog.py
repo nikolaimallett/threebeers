@@ -3,9 +3,12 @@
 The check-in jump from the drink dedupe prompt lands with the check-in slice.
 """
 
+import re
+from urllib.parse import quote
+
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.catalog import (
@@ -14,6 +17,8 @@ from app.catalog import (
     drink_checkin_stats,
     find_duplicate_drink,
     find_duplicate_producer,
+    find_live_drink_by_slug,
+    find_live_producer_by_slug,
     live_producers,
     normalize_name,
     producer_checkin_stats,
@@ -38,6 +43,13 @@ _RETURN_TO_DRINK_FORM = "/drinks/new"
 # The handoff the check-in form offers to drink creation ("create this
 # drink", flows.md: check-in): come back with the drink filled in.
 _RETURN_TO_CHECKIN_FORM = "/checkins/new"
+
+# Ids are UUIDv7 strings (util.new_id); a ref that has that shape is an id,
+# anything else is a name slug (design.md §5). A name that happens to look
+# like a UUID resolves by id — the id wins.
+_UUID_SHAPE = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE
+)
 
 
 # --- producers ----------------------------------------------------------------
@@ -166,23 +178,27 @@ def producer_create(
     return RedirectResponse(f"/producers/{producer.id}", status_code=303)
 
 
-@router.get("/producers/{producer_id}")
-def producer_detail(request: Request, producer_id: str, db: Session = Depends(get_db)):
-    producer = db.get(Producer, producer_id)
+@router.get("/producers/{ref}")
+def producer_detail(request: Request, ref: str, db: Session = Depends(get_db)):
+    """The producer page, addressed by id or by name slug (design.md §5)."""
+    if _UUID_SHAPE.fullmatch(ref):
+        producer = db.get(Producer, ref)
+    else:
+        producer = find_live_producer_by_slug(db, ref.lower())
     if producer is None:
         raise HTTPException(status_code=404)
     drinks = list(
         db.scalars(
             select(Drink)
             .where(
-                Drink.producer_id == producer_id,
+                Drink.producer_id == producer.id,
                 Drink.active == 1,
                 Drink.merged_into.is_(None),
             )
             .order_by(Drink.name)
         )
     )
-    checkin_count, avg = producer_checkin_stats(db, producer_id)
+    checkin_count, avg = producer_checkin_stats(db, producer.id)
     return request.app.state.templates.TemplateResponse(
         request,
         "producer_detail.html",
@@ -194,6 +210,29 @@ def producer_detail(request: Request, producer_id: str, db: Session = Depends(ge
             "avg_display": f"{avg:g}" if avg is not None else None,
         },
     )
+
+
+@router.get("/producers/{producer_slug}/{drink_slug}")
+def producer_drink_detail(
+    request: Request, producer_slug: str, drink_slug: str, db: Session = Depends(get_db)
+):
+    """A drink under its producer, by name slug — the same page as
+    /drinks/{ref} (design.md §5). The slug names the producer too, so the
+    drink must belong to it."""
+    producer = find_live_producer_by_slug(db, producer_slug.lower())
+    if producer is None:
+        raise HTTPException(status_code=404)
+    drink = db.scalar(
+        select(Drink).where(
+            Drink.producer_id == producer.id,
+            func.replace(Drink.name_norm, " ", "-") == drink_slug.lower(),
+            Drink.active == 1,
+            Drink.merged_into.is_(None),
+        )
+    )
+    if drink is None:
+        raise HTTPException(status_code=404)
+    return _render_drink_detail(request, db, drink, "")
 
 
 # --- drinks -------------------------------------------------------------------
@@ -366,13 +405,9 @@ def drink_create(
     return RedirectResponse(f"/drinks/{drink.id}", status_code=303)
 
 
-@router.get("/drinks/{drink_id}")
-def drink_detail(request: Request, drink_id: str, db: Session = Depends(get_db), page: str = ""):
-    drink = db.get(Drink, drink_id)
-    if drink is None:
-        raise HTTPException(status_code=404)
+def _render_drink_detail(request: Request, db: Session, drink: Drink, page: str) -> Response:
     user = get_current_user(request, db)
-    checkin_count, avg = drink_checkin_stats(db, drink_id)
+    checkin_count, avg = drink_checkin_stats(db, drink.id)
 
     entries: list[dict] = []
     next_page: int | None = None
@@ -384,7 +419,7 @@ def drink_detail(request: Request, drink_id: str, db: Session = Depends(get_db),
         rows = list(
             db.scalars(
                 select(Checkin)
-                .where(Checkin.drink_id == drink_id, Checkin.deleted == 0)
+                .where(Checkin.drink_id == drink.id, Checkin.deleted == 0)
                 .order_by(Checkin.created_at.desc(), Checkin.id.desc())
                 .limit(PAGE_SIZE + 1)
                 .offset((page_number - 1) * PAGE_SIZE)
@@ -408,3 +443,24 @@ def drink_detail(request: Request, drink_id: str, db: Session = Depends(get_db),
             "next_page": next_page,
         },
     )
+
+
+@router.get("/drinks/{ref}")
+def drink_detail(request: Request, ref: str, db: Session = Depends(get_db), page: str = ""):
+    """The drink page, addressed by id or by name slug (design.md §5)."""
+    if _UUID_SHAPE.fullmatch(ref):
+        drink = db.get(Drink, ref)
+    else:
+        slug = ref.lower()
+        matches = find_live_drink_by_slug(db, slug)
+        if len(matches) > 1:
+            # Ambiguous slug: two producers share the drink name. The
+            # search surface is where the user picks one. The slug's
+            # hyphens stand for the name's spaces, so search gets the
+            # name back apart (the LIKE fallback would otherwise strip
+            # the hyphens into one word).
+            return RedirectResponse(f"/search?q={quote(slug.replace('-', ' '))}", status_code=302)
+        drink = matches[0] if matches else None
+    if drink is None:
+        raise HTTPException(status_code=404)
+    return _render_drink_detail(request, db, drink, page)

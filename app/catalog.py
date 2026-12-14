@@ -1,6 +1,6 @@
-"""Catalog domain (design.md §4): name normalization, the centralized dedupe
-routine, category/kind validation, and the drink/producer pages' check-in
-stats.
+"""Catalog domain (design.md §4): name normalization, name slugs, the
+centralized dedupe routine, category/kind validation, and the drink/producer
+pages' check-in stats.
 
 The dedupe checks live here — and ONLY here — so create/merge/sync/import all
 call the same routine and the M5 barcode criterion is a one-place change
@@ -48,6 +48,14 @@ def normalize_name(raw: str) -> str:
     return " ".join(_PUNCTUATION.sub("", raw.lower()).split())
 
 
+def name_slug(name: str) -> str:
+    """The URL slug for a catalog name: the normalized name with spaces as
+    hyphens. Names contain no hyphens (punctuation is stripped), so the
+    mapping is injective and needs no stored column. Idempotent on an
+    already-normalized name, so it works on raw names and name_norm alike."""
+    return normalize_name(name).replace(" ", "-")
+
+
 def live_producers(db: Session) -> list[Producer]:
     """Producers offered for selection: live rows only (merged_into IS NULL —
     producers have no active column), sorted by name."""
@@ -74,6 +82,32 @@ def find_duplicate_producer(db: Session, name_norm: str) -> Producer | None:
     return db.scalar(
         select(Producer).where(
             Producer.name_norm == name_norm,
+            Producer.merged_into.is_(None),
+        )
+    )
+
+
+def find_live_drink_by_slug(db: Session, slug: str) -> list[Drink]:
+    """Active, unmerged drinks whose slug is this. One per producer with
+    that drink name — the list can hold more than one: a bare slug is
+    ambiguous when two producers share the name."""
+    return list(
+        db.scalars(
+            select(Drink).where(
+                func.replace(Drink.name_norm, " ", "-") == slug,
+                Drink.active == 1,
+                Drink.merged_into.is_(None),
+            )
+        )
+    )
+
+
+def find_live_producer_by_slug(db: Session, slug: str) -> Producer | None:
+    """The live producer with this slug — one per normalized name (the
+    dedupe rule), so at most one row."""
+    return db.scalar(
+        select(Producer).where(
+            func.replace(Producer.name_norm, " ", "-") == slug,
             Producer.merged_into.is_(None),
         )
     )

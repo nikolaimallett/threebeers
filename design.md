@@ -197,7 +197,10 @@ account.**
 
 **Public (no login required):**
 
-- `GET /drinks`, `GET /drinks/{id}`, `GET /producers`, `GET /producers/{id}` — catalog pages.
+- `GET /drinks`, `GET /drinks/{ref}`, `GET /producers`, `GET /producers/{ref}` — catalog pages.
+  `{ref}` is the row id or the name slug ("miller-high-life"); an ambiguous drink slug — two
+  producers, one drink name — redirects to the search page. `GET /producers/{slug}/{drink-slug}`
+  is a drink under its producer, same page.
 - `GET /search?q=&category=` — server-side search (FTS5 over drinks/producers with a normalized-
   substring LIKE fallback; HTMX partial results); returns drinks + producers. Each typed FTS token
   is a prefix query ("mill" finds "Miller Lite"), so partial names work. The category filter
