@@ -78,6 +78,15 @@ def test_pages_load_the_pwa_glue(client):
     assert '<script src="/static/js/pwa.js" defer></script>' in html
 
 
+def test_pages_carry_the_offline_banner(client):
+    """The connection-state bar lives in the shell (design.md §6): pwa.js shows
+    it only while the device is offline, so every page carries it hidden."""
+    html = client.get("/login").text
+    assert (
+        '<div class="offline-banner" id="offline-banner" role="status" hidden>' in html
+    )
+
+
 def test_pages_load_the_offline_glue(signed_up_client):
     """The offline outbox glue loads where offline check-ins and deletes
     happen (design.md §6): the timeline shows the queued/stuck surface, the

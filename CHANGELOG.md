@@ -21,6 +21,9 @@ device and sync when you reconnect.
   too: create a producer, add its drink, log the check-in.
 - Nothing is dropped: an item the server refuses stays in the queue with the
   reason shown, and is retried on the next sync.
+- Know when you're offline: a plain bar at the top of every page while the
+  connection is down, gone when it returns. Pages you've visited keep opening
+  offline across app updates.
 
 **For operators**
 
