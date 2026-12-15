@@ -2,6 +2,35 @@
 
 Release notes for threebeers, newest first.
 
+## 0.3.0 (2026-12-14)
+
+The offline release (M3): the app keeps working without a connection. Drink
+search, check-ins, deletes, and drink and producer creation queue up on your
+device and sync when you reconnect.
+
+**What you can do**
+
+- Log drinks without a connection. The check-in form's drink search runs
+  against a copy of the catalog kept on your device — it fills from the server
+  the first time you are online — so picking a drink works offline. Submitting
+  queues the check-in, photos and all; the timeline shows what is waiting
+  ("1 drink is queued — it will sync when connected.").
+- Delete check-ins offline; the delete queues the same way.
+- Create drinks and producers offline. They join your device's catalog copy at
+  once, searchable immediately, and sync on reconnect. The chain works offline
+  too: create a producer, add its drink, log the check-in.
+- Nothing is dropped: an item the server refuses stays in the queue with the
+  reason shown, and is retried on the next sync.
+
+**For operators**
+
+- No migrations and no new settings. The server now builds and serves the
+  snapshot cache (`snapshot/` beside the database, on the existing data
+  volume); the backups you already take cover it.
+- The app shell now carries the offline stack and the vendored SQLite-WASM
+  build (3.55.0, 1.3 MB). Installed clients pick it up automatically and purge
+  older caches on activation.
+
 ## 0.2.1 (2026-12-14)
 
 Fixes and quality-of-life from use: the search index, check-in links, the profile grid, producer
