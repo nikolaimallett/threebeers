@@ -331,7 +331,10 @@ self.addEventListener("message", function (event) {
   }
   try {
     if (msg.type === "usable") {
-      reply({ ok: localCatalogIsUsable() });
+      // A question, not a command: the answer is data, so it must not use the
+      // `ok` field the plumbing reads as a failure flag (that would reject a
+      // perfectly good "no, the catalog is empty" and skip the first download).
+      reply({ usable: localCatalogIsUsable() });
     } else if (msg.type === "importSnapshot") {
       importSnapshot(msg.bytes).then(
         function () {

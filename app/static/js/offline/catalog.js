@@ -150,8 +150,8 @@
     }
     return readMeta()
       .then(function (meta) {
-        return request("usable").then(function (usable) {
-          if (!meta || !usable.ok) {
+        return request("usable").then(function (msg) {
+          if (!meta || !msg.usable) {
             // First run, or the local catalog is missing/corrupt: full download.
             return downloadFullSnapshot();
           }
