@@ -79,13 +79,11 @@
     return '<p>No matches. <a href="' + url + '">Create this drink</a></p>';
   }
 
-  // Merge local and server picks: local wins on id (design.md §6). The
-  // server fragment may carry a "create this drink" message instead of rows;
-  // it is kept when nothing matched anywhere.
-  function mergePicks(localHtml, serverHtml) {
-    if (!localHtml) {
-      return serverHtml;
-    }
+  // Merge local and server picks: local wins on id (design.md §6). When
+  // nothing matched anywhere, the typing search offers the create hand-off
+  // itself; the on-load search stays quiet, because a re-rendered form
+  // already carries the server's hint (flows.md: check-in).
+  function mergePicks(localHtml, serverHtml, onLoad) {
     const parser = new DOMParser();
     const localDoc = parser.parseFromString("<body>" + localHtml + "</body>", "text/html");
     const serverDoc = parser.parseFromString("<body>" + serverHtml + "</body>", "text/html");
@@ -102,14 +100,17 @@
         items.push(item.outerHTML);
       });
     });
-    if (!items.length) {
-      const message = serverDoc.querySelector("p");
-      return message ? message.outerHTML : noMatchesHtml(search.value);
+    if (items.length) {
+      return '<ul class="pick-results">' + items.join("") + "</ul>";
     }
-    return '<ul class="pick-results">' + items.join("") + "</ul>";
+    if (onLoad) {
+      return "";
+    }
+    const message = serverDoc.querySelector("p");
+    return message ? message.outerHTML : noMatchesHtml(search.value);
   }
 
-  function searchCatalog() {
+  function searchCatalog(onLoad) {
     const query = search.value.trim();
     sequence += 1;
     const requested = sequence;
@@ -128,7 +129,9 @@
           return;
         }
         const local = pickHtml(rows);
-        results.innerHTML = local || noMatchesHtml(query);
+        // The on-load search defers to the form's own create hint rather
+        // than repeating it.
+        results.innerHTML = local || (onLoad ? "" : noMatchesHtml(query));
       });
       return;
     }
@@ -156,7 +159,7 @@
         }
         return localRows.then(function (rows) {
           if (requested === sequence) {
-            results.innerHTML = mergePicks(pickHtml(rows), html);
+            results.innerHTML = mergePicks(pickHtml(rows), html, onLoad);
           }
         });
       })
@@ -190,8 +193,10 @@
 
   // A form re-rendered after a failed submit carries the typed name without
   // a selection: search it once on load, so the right drink is a click away
-  // instead of a dead end.
+  // instead of a dead end. The form already offers the "create this drink"
+  // hand-off for a name that matched nothing, so this search surfaces matches
+  // and stays quiet otherwise rather than repeating the hint.
   if (search.value.trim() && !drinkId.value) {
-    searchCatalog();
+    searchCatalog(true);
   }
 })();
