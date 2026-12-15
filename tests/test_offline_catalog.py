@@ -1,6 +1,7 @@
 """The offline catalog flow (design.md §6), verified against real SQLite.
 
-The client (app/static/js/offline/catalog.js) speaks a specific SQL dialect
+The client (app/static/js/offline/catalog.worker.js, run in a Web Worker)
+speaks a specific SQL dialect
 through SQLite-WASM: delta upserts that maintain the FTS indexes, and an FTS5
 prefix search with a substring LIKE fallback. This test proves the snapshot
 schema and those queries are sound — without a browser — by running the same
@@ -15,7 +16,7 @@ from app.snapshot import build_snapshot, fts5_available
 
 
 def _apply_delta(connection, delta):
-    """The delta-application SQL catalog.js runs: producers first (so a drink's
+    """The delta-application SQL catalog.worker.js runs: producers first (so a drink's
     FTS row can pick up its producer name), then drinks, each maintained in
     the FTS indexes."""
     for producer in delta["producers"]:
@@ -157,7 +158,7 @@ def test_delta_is_idempotent(db, producer, drink, tmp_path):
 def test_offline_created_rows_are_searchable_at_once(db, producer, tmp_path):
     """An offline-created producer and drink are inserted into the local
     catalog on creation (design.md §6), so search finds them right away —
-    before any sync. The upserts are the same statements catalog.js runs."""
+    before any sync. The upserts are the same statements catalog.worker.js runs."""
     if not fts5_available(db):
         pytest.skip("this SQLite build has no FTS5")
     dest = tmp_path / "catalog.db"

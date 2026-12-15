@@ -234,17 +234,16 @@
   // simply does not get the row; the queued record is what matters.
   function insertIntoCatalog(op, record) {
     if (!window.catalog || !window.catalog.isReady()) {
-      return;
+      return Promise.resolve();
     }
-    try {
-      if (op === "drink") {
-        window.catalog.insertDrink(Object.assign({ id: record.id }, record.payload));
-      } else {
-        window.catalog.insertProducer(Object.assign({ id: record.id }, record.payload));
-      }
-    } catch (e) {
+    var row = Object.assign({ id: record.id }, record.payload);
+    var inserted =
+      op === "drink"
+        ? window.catalog.insertDrink(row)
+        : window.catalog.insertProducer(row);
+    return inserted.catch(function () {
       /* the queue stands on its own */
-    }
+    });
   }
 
   // Queue a drink created while offline. The producer it names may itself be
@@ -270,8 +269,8 @@
       status: "pending",
       last_error: null,
     };
-    insertIntoCatalog("drink", record);
     await saveRecord(record);
+    await insertIntoCatalog("drink", record);
     return record.id;
   }
 
@@ -291,8 +290,8 @@
       status: "pending",
       last_error: null,
     };
-    insertIntoCatalog("producer", record);
     await saveRecord(record);
+    await insertIntoCatalog("producer", record);
     return record.id;
   }
 

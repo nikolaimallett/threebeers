@@ -45,8 +45,10 @@ without connectivity to the server.
 - SQLite-WASM (official sqlite.org wasm build, vendored) for the offline catalog and search (FTS5).
   Pinned to **3.55.0** in `app/static/vendor/sqlite/` (the build's FTS5 is compiled in; the snapshot
   builder skips the FTS tables and search falls back to LIKE only if a future build lacks it). Its
-  OPFS VFS blocks on `Atomics.wait()`, which a browser allows only on a cross-origin-isolated page,
-  so every response carries COOP/COEP headers — see §6.
+  OPFS VFS refuses to install on the main thread and blocks on `Atomics.wait()`, which a browser
+  allows only on a cross-origin-isolated page — so the engine runs in a dedicated Web Worker
+  (`app/static/js/offline/catalog.worker.js`), and every response carries COOP/COEP headers
+  (the worker inherits them) — see §6.
 - Vanilla JS otherwise: service worker, offline outbox, snapshot handling, HTMX/Alpine glue. Keep
   custom JS files small and single purpose. IndexedDB access uses `idb` (a tiny vendored wrapper) —
   recorded here so it's a dependency decision, not a surprise.
@@ -68,7 +70,8 @@ without connectivity to the server.
   navigations, so recently visited pages open offline.
 - Three pieces of state live client-side:
   1. `catalog.db`: a SQLite database (built server-side, downloaded via the snapshot API) containing
-     the drink catalog with FTS5 search indexes, queried through SQLite-WASM in the browser.
+     the drink catalog with FTS5 search indexes, queried through SQLite-WASM running in a Web
+     Worker in the browser.
   2. `outbox`: check-ins (with photo bytes) and deletes queued while offline, in IndexedDB.
   3. `meta`: snapshot watermark and sync state, in IndexedDB.
 - The server is the source of truth. The client never resolves conflicts; append-only events with
@@ -319,10 +322,13 @@ after a dropped connection never duplicates.
 ### Client storage (IndexedDB via the `idb` library; SQLite-WASM uses its own OPFS-backed database
 file, not IndexedDB)
 
-- `catalog.db` — SQLite-WASM database in OPFS: `drinks`, `producers`, FTS5 index. Search = FTS5
-  queries against the local copy, with a category filter. The snapshot holds live rows only, so its
-  tables carry no active/merged or normalized-name columns; the LIKE fallback (used only if FTS fails
-  to initialize) is therefore a plain case-insensitive substring of the name.
+- `catalog.db` — SQLite-WASM database in OPFS: `drinks`, `producers`, FTS5 index. The OPFS VFS
+  refuses to install on the main thread, so the engine runs in a dedicated Web Worker
+  (`catalog.worker.js`); the main-thread `catalog.js` orchestrates the refresh and proxies every
+  SQLite operation over postMessage (search/inserts are asynchronous, `isReady()` is not). Search =
+  FTS5 queries against the local copy, with a category filter. The snapshot holds live rows only, so
+  its tables carry no active/merged or normalized-name columns; the LIKE fallback (used only if FTS
+  fails to initialize) is therefore a plain case-insensitive substring of the name.
 - `outbox` — queued check-ins, deletes, and offline-created drinks/producers:
   `{ id, op: 'checkin'|'delete'|'drink'|'producer', payload, created_at, status: 'pending'|'sent'|'stuck', last_error }`
   (IndexedDB). **Photo bytes are held in IndexedDB alongside the queued check-in**; on reconnect the
@@ -339,8 +345,9 @@ file, not IndexedDB)
 - Search bar on the check-in flow searches the local catalog (FTS5) first, then (if online) the
   server; results merge, local wins on id.
 - **Offline-created drinks/producers are inserted into the local catalog on creation** so they are
-  searchable offline right away (not just after a round-trip); the later sync reconciles by the same
-  client-generated id (an upsert, no conflict).
+  searchable offline right away (not just after a round-trip); the queued record is saved first and
+  the insert is best-effort. The later sync reconciles by the same client-generated id (an upsert,
+  no conflict).
 - Snapshot refresh: on app load when online, `GET /api/snapshot` with `If-None-Match`; on 304, then
   `GET /api/changes?since=<watermark>` and apply deltas to the local DB. On first run or corruption:
   full snapshot download. Re-download the full snapshot only on integrity failure, not on every
@@ -352,8 +359,9 @@ file, not IndexedDB)
 
 - PWA must be installed to Home Screen for reliable storage; show a one-time install hint on iOS (no
   `beforeinstallprompt` there).
-- Use the single-threaded SQLite-WASM build. It still blocks its OPFS VFS on `Atomics.wait()`,
-  which a browser allows only on a cross-origin-isolated page, so every response carries
+- Use the single-threaded SQLite-WASM build. Its OPFS VFS refuses the main thread outright and
+  still blocks on `Atomics.wait()`, which a browser allows only on a cross-origin-isolated page
+  (a dedicated worker inherits the page's isolation), so every response carries
   `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. Every
   resource the app loads is same-origin, so `require-corp` blocks nothing.
 - No Background Sync API reliance; the flush-on-open pattern above is the mechanism.

@@ -1,32 +1,29 @@
-/* catalog.js — the offline catalog (design.md §6): a SQLite-WASM database in
-   OPFS holding the drink catalog, refreshed from the server's snapshot and
-   deltas, and searched locally with FTS5 (a plain substring LIKE fallback
-   when FTS is unavailable).
+/* catalog.js — the offline catalog's main-thread face (design.md §6).
 
-   The snapshot only ever holds live rows, so its drinks/producers tables have
-   no active/merged columns and local search never filters on them.
+   The SQLite engine lives in catalog.worker.js: the OPFS sqlite3_vfs refuses
+   to install on the main thread (it requires a worker context), so this file
+   owns the snapshot refresh and the IndexedDB meta, and delegates every
+   SQLite operation to the worker over postMessage.
 
-   Handle discipline: the refresh runs entirely on short-lived handles (a
-   probe, a delta applier, the snapshot import), and the single long-lived
-   working handle opens afterwards — so two handles are never open on the same
-   OPFS file at once, and the working handle always sees the current file.
+   The catalog's methods answer through the worker, so searchDrinks,
+   insertDrink, and insertProducer are asynchronous; isReady() stays
+   synchronous (the main thread tracks it).
 
-   Loaded as a classic script after sqlite3.js and idb.js; it installs
-   `window.catalog`. */
+   Loaded as a classic script after idb.js; it installs `window.catalog`. */
 
 (function () {
   "use strict";
 
-  var CATALOG_DB = "/catalog.db";
-  var VENDOR_DIR = "/static/vendor/sqlite/";
+  var WORKER_URL = "/static/js/offline/catalog.worker.js";
   var META_ID = "snapshot";
-  var SEARCH_LIMIT = 100;
 
-  var sqlite3 = null; // the SQLite-WASM module
+  var worker = null; // the SQLite engine
   var idbDb = null; // IndexedDB handle (meta + outbox stores)
-  var db = null; // the long-lived working catalog handle
-  var ftsReady = null; // cached FTS5 availability (null = unknown)
+  var ready = false; // the working handle is open
   var initPromise = null;
+  var pending = null; // reqId -> {resolve, reject}
+  var reqSeq = 0;
+  var loaded = null; // resolves when the worker has SQLite ready
 
   // --- persistence (design.md §6: protect the offline data from eviction) ---
 
@@ -36,64 +33,43 @@
     }
   }
 
-  // --- SQLite-WASM ---------------------------------------------------------
+  // --- worker plumbing ------------------------------------------------------
 
-  function initSqlite() {
-    // locateFile pins the wasm beside this script's vendor copy. The build is
-    // single-threaded, but its OPFS VFS still needs the page to be
-    // cross-origin isolated (the server sends COOP/COEP for exactly this).
-    return sqlite3InitModule({
-      locateFile: function (path) {
-        return VENDOR_DIR + path;
-      },
-    }).then(function (module) {
-      sqlite3 = module;
+  function spawnWorker() {
+    worker = new Worker(WORKER_URL);
+    pending = new Map();
+    loaded = new Promise(function (resolve, reject) {
+      worker.addEventListener("message", function (event) {
+        var msg = event.data;
+        if (msg.type === "loaded") {
+          resolve();
+          return;
+        }
+        if (msg.type === "error") {
+          reject(new Error(msg.error || "the catalog worker failed"));
+          return;
+        }
+        var entry = pending.get(msg.reqId);
+        if (entry) {
+          pending.delete(msg.reqId);
+          if (msg.ok === false) {
+            entry.reject(new Error(msg.error || "the catalog failed"));
+          } else {
+            entry.resolve(msg);
+          }
+        }
+      });
     });
   }
 
-  function openCatalog() {
-    return new sqlite3.oo1.OpfsDb(CATALOG_DB);
-  }
-
-  // Run fn against a freshly opened catalog handle, then close it. Used for
-  // the one-shot operations during refresh; the working handle opens later.
-  function withCatalog(fn) {
-    var handle = openCatalog();
-    try {
-      var result = fn(handle);
-      handle.close();
-      return result;
-    } catch (e) {
-      try {
-        handle.close();
-      } catch (closeError) {
-        /* the handle was already gone */
-      }
-      throw e;
-    }
-  }
-
-  function catalogHasFts(handle) {
-    try {
-      handle.exec({ sql: "SELECT 1 FROM drinks_fts LIMIT 0" });
-      return true;
-    } catch (e) {
-      return false;
-    }
-  }
-
-  // True when the local catalog file exists and answers a basic query. A
-  // missing file opens as an empty database (no tables), and a corrupt one
-  // throws here — both mean "re-download the full snapshot".
-  function localCatalogIsUsable() {
-    try {
-      return withCatalog(function (handle) {
-        handle.exec({ sql: "SELECT count(*) FROM drinks", rowMode: "array" });
-        return true;
-      });
-    } catch (e) {
-      return false;
-    }
+  // Send one request to the worker and resolve with its reply.
+  function request(type, data) {
+    return new Promise(function (resolve, reject) {
+      var reqId = ++reqSeq;
+      pending.set(reqId, { resolve: resolve, reject: reject });
+      var msg = Object.assign({ type: type, reqId: reqId }, data);
+      worker.postMessage(msg);
+    });
   }
 
   // --- meta (IndexedDB): the snapshot watermark + ETag ---------------------
@@ -123,93 +99,24 @@
     return fetch("/api/snapshot", options);
   }
 
-  function importSnapshot(bytes) {
-    // importDb validates the SQLite header, so a corrupt download throws and
-    // the previous catalog is left untouched.
-    return sqlite3.oo1.OpfsDb.importDb(CATALOG_DB, bytes);
-  }
-
   function downloadFullSnapshot() {
     return fetchSnapshot(null).then(function (response) {
       if (!response.ok) {
         return;
       }
       return response.arrayBuffer().then(function (bytes) {
-        return importSnapshot(bytes).then(function () {
+        return request("importSnapshot", { bytes: bytes }).then(function () {
           return saveMetaFromResponse(response);
         });
       });
     });
   }
 
-  // Apply a /api/changes delta on a short-lived handle. Producers land before
-  // drinks so a drink's FTS row can pick up its producer name. FTS
-  // bookkeeping is skipped when the snapshot shipped without FTS tables.
+  // Apply a /api/changes delta. Producers land before drinks so a drink's FTS
+  // row can pick up its producer name; the worker upserts them in that order.
   // Upserts are idempotent, so a delta that fails partway is simply
   // re-applied on the next refresh (the stored watermark only advances on
   // success).
-  function applyChanges(delta) {
-    withCatalog(function (handle) {
-      var hasFts = catalogHasFts(handle);
-      (delta.producers || []).forEach(function (producer) {
-        handle.exec({
-          sql: "INSERT OR REPLACE INTO producers (id, name, kind, location)" +
-               " VALUES (:id, :name, :kind, :location)",
-          bind: {
-            id: producer.id,
-            name: producer.name,
-            kind: producer.kind,
-            location: producer.location,
-          },
-        });
-        if (hasFts) {
-          handle.exec({
-            sql: "DELETE FROM producers_fts WHERE producer_id = :id",
-            bind: { id: producer.id },
-          });
-          handle.exec({
-            sql: "INSERT INTO producers_fts (producer_id, name)" +
-                 " VALUES (:id, :name)",
-            bind: { id: producer.id, name: producer.name },
-          });
-        }
-      });
-      (delta.drinks || []).forEach(function (drink) {
-        handle.exec({
-          sql: "INSERT OR REPLACE INTO drinks (id, name, producer_id, category," +
-               " style, abv, vintage) VALUES (:id, :name, :producer_id, :category," +
-               " :style, :abv, :vintage)",
-          bind: {
-            id: drink.id,
-            name: drink.name,
-            producer_id: drink.producer_id,
-            category: drink.category,
-            style: drink.style,
-            abv: drink.abv,
-            vintage: drink.vintage,
-          },
-        });
-        if (hasFts) {
-          handle.exec({
-            sql: "DELETE FROM drinks_fts WHERE drink_id = :id",
-            bind: { id: drink.id },
-          });
-          handle.exec({
-            sql: "INSERT INTO drinks_fts (drink_id, name, producer_name, style)" +
-                 " VALUES (:id, :name," +
-                 " (SELECT name FROM producers WHERE id = :producer_id), :style)",
-            bind: {
-              id: drink.id,
-              name: drink.name,
-              producer_id: drink.producer_id,
-              style: drink.style,
-            },
-          });
-        }
-      });
-    });
-  }
-
   function applyDeltaSince(watermark, etag) {
     return fetch("/api/changes?since=" + encodeURIComponent(watermark))
       .then(function (response) {
@@ -217,8 +124,9 @@
           return;
         }
         return response.json().then(function (delta) {
-          applyChanges(delta);
-          return writeMeta(delta.watermark, etag);
+          return request("applyChanges", { delta: delta }).then(function () {
+            return writeMeta(delta.watermark, etag);
+          });
         });
       })
       .catch(function () {
@@ -232,185 +140,30 @@
     }
     return readMeta()
       .then(function (meta) {
-        if (!meta || !localCatalogIsUsable()) {
-          // First run, or the local catalog is missing/corrupt: full download.
-          return downloadFullSnapshot();
-        }
-        return fetchSnapshot(meta.etag).then(function (response) {
-          if (response.status === 304) {
-            // Current: apply only the rows created since the watermark.
-            return applyDeltaSince(meta.watermark, meta.etag);
+        return request("usable").then(function (usable) {
+          if (!meta || !usable.ok) {
+            // First run, or the local catalog is missing/corrupt: full download.
+            return downloadFullSnapshot();
           }
-          if (response.ok) {
-            return response.arrayBuffer().then(function (bytes) {
-              return importSnapshot(bytes).then(function () {
-                return saveMetaFromResponse(response);
+          return fetchSnapshot(meta.etag).then(function (response) {
+            if (response.status === 304) {
+              // Current: apply only the rows created since the watermark.
+              return applyDeltaSince(meta.watermark, meta.etag);
+            }
+            if (response.ok) {
+              return response.arrayBuffer().then(function (bytes) {
+                return request("importSnapshot", { bytes: bytes }).then(function () {
+                  return saveMetaFromResponse(response);
+                });
               });
-            });
-          }
-          /* any other status: keep the local catalog */
+            }
+            /* any other status: keep the local catalog */
+          });
         });
       })
       .catch(function () {
         /* no network (or a failed refresh): the local catalog stands */
       });
-  }
-
-  // --- local search ---------------------------------------------------------
-
-  function ftsMatch(query) {
-    // Each typed token becomes a quoted prefix query, matching the server's
-    // search engine (design.md §5): "mill" finds "Miller Lite".
-    var tokens = query
-      .split(/\s+/)
-      .map(function (token) {
-        return token.replace(/["*]/g, "");
-      })
-      .filter(function (token) {
-        return token;
-      });
-    if (!tokens.length) {
-      return null;
-    }
-    return tokens
-      .map(function (token) {
-        return '"' + token + '"*';
-      })
-      .join(" ");
-  }
-
-  function escapeLike(value) {
-    return value.replace(/[\\%_]/g, function (char) {
-      return "\\" + char;
-    });
-  }
-
-  function ftsAvailable() {
-    if (ftsReady !== null) {
-      return ftsReady;
-    }
-    try {
-      db.exec({ sql: "SELECT 1 FROM drinks_fts LIMIT 0" });
-      ftsReady = true;
-    } catch (e) {
-      ftsReady = false;
-    }
-    return ftsReady;
-  }
-
-  function searchDrinks(query, category) {
-    if (!db || !query || !query.trim()) {
-      return [];
-    }
-    var match = ftsMatch(query);
-    if (!match || !ftsAvailable()) {
-      // LIKE fallback: a case-insensitive substring of the name. The snapshot
-      // carries no normalized column, so this matches raw names.
-      var bind = { pattern: "%" + escapeLike(query.trim()) + "%" };
-      if (category) {
-        bind.category = category;
-      }
-      return (
-        db.exec({
-          sql: "SELECT d.id, d.name, p.name AS producer_name, d.category" +
-               " FROM drinks d JOIN producers p ON p.id = d.producer_id" +
-               " WHERE d.name LIKE :pattern ESCAPE '\\' " +
-               (category ? "AND d.category = :category " : "") +
-               "ORDER BY d.name LIMIT " + SEARCH_LIMIT,
-          bind: bind,
-          rowMode: "object",
-        }) || []
-      );
-    }
-    return (
-      db.exec({
-        sql: "SELECT d.id, d.name, p.name AS producer_name, d.category" +
-             " FROM drinks_fts JOIN drinks d ON d.id = drinks_fts.drink_id" +
-             " JOIN producers p ON p.id = d.producer_id" +
-             " WHERE drinks_fts MATCH :match " +
-             (category ? "AND d.category = :category " : "") +
-             "ORDER BY bm25(drinks_fts) LIMIT " + SEARCH_LIMIT,
-        bind: category ? { match: match, category: category } : { match: match },
-        rowMode: "object",
-      }) || []
-    );
-  }
-
-  // --- offline creation (design.md §6: inserted on creation, synced by id) --
-
-  function upsertProducer(handle, producer) {
-    handle.exec({
-      sql: "INSERT OR REPLACE INTO producers (id, name, kind, location)" +
-           " VALUES (:id, :name, :kind, :location)",
-      bind: {
-        id: producer.id,
-        name: producer.name,
-        kind: producer.kind,
-        location: producer.location || null,
-      },
-    });
-    if (catalogHasFts(handle)) {
-      handle.exec({
-        sql: "DELETE FROM producers_fts WHERE producer_id = :id",
-        bind: { id: producer.id },
-      });
-      handle.exec({
-        sql: "INSERT INTO producers_fts (producer_id, name)" +
-             " VALUES (:id, :name)",
-        bind: { id: producer.id, name: producer.name },
-      });
-    }
-  }
-
-  function upsertDrink(handle, drink) {
-    handle.exec({
-      sql: "INSERT OR REPLACE INTO drinks (id, name, producer_id, category," +
-           " style, abv, vintage) VALUES (:id, :name, :producer_id, :category," +
-           " :style, :abv, :vintage)",
-      bind: {
-        id: drink.id,
-        name: drink.name,
-        producer_id: drink.producer_id,
-        category: drink.category,
-        style: drink.style || null,
-        abv: drink.abv,
-        vintage: drink.vintage,
-      },
-    });
-    if (catalogHasFts(handle)) {
-      handle.exec({
-        sql: "DELETE FROM drinks_fts WHERE drink_id = :id",
-        bind: { id: drink.id },
-      });
-      handle.exec({
-        sql: "INSERT INTO drinks_fts (drink_id, name, producer_name, style)" +
-             " VALUES (:id, :name," +
-             " (SELECT name FROM producers WHERE id = :producer_id), :style)",
-        bind: {
-          id: drink.id,
-          name: drink.name,
-          producer_id: drink.producer_id,
-          style: drink.style || null,
-        },
-      });
-    }
-  }
-
-  function insertProducer(producer) {
-    // Insert on the working handle: creation happens after init, when the
-    // refresh handles are closed, so exactly one handle is ever open on the
-    // file (the discipline at the top of this file).
-    if (!db) {
-      throw new Error("the catalog is not ready");
-    }
-    upsertProducer(db, producer);
-  }
-
-  function insertDrink(drink) {
-    if (!db) {
-      throw new Error("the catalog is not ready");
-    }
-    upsertDrink(db, drink);
   }
 
   // --- lifecycle ------------------------------------------------------------
@@ -421,7 +174,10 @@
     }
     initPromise = Promise.resolve()
       .then(requestPersistence)
-      .then(initSqlite)
+      .then(function () {
+        spawnWorker();
+        return loaded;
+      })
       .then(function () {
         return window.idb.open("threebeers-offline", ["meta", "outbox"]);
       })
@@ -433,7 +189,10 @@
         // The working handle opens last, so it always sees the current file
         // (a refresh may have replaced it). On an offline first run this is an
         // empty database and search finds nothing until a snapshot arrives.
-        db = openCatalog();
+        return request("open");
+      })
+      .then(function () {
+        ready = true;
       })
       .catch(function (e) {
         // A failed init (no OPFS, no network on first run) must not break the
@@ -447,12 +206,23 @@
 
   window.catalog = {
     init: init,
-    searchDrinks: searchDrinks,
-    insertDrink: insertDrink,
-    insertProducer: insertProducer,
-    // The catalog is ready once init() settles and a working handle exists.
+    // Asynchronous: the answer comes from the worker.
+    searchDrinks: function (query, category) {
+      return request("search", { query: query, category: category }).then(
+        function (msg) {
+          return msg.rows || [];
+        }
+      );
+    },
+    insertDrink: function (drink) {
+      return request("insertDrink", { drink: drink });
+    },
+    insertProducer: function (producer) {
+      return request("insertProducer", { producer: producer });
+    },
+    // The catalog is ready once init() settles and the working handle is open.
     isReady: function () {
-      return db !== null;
+      return ready;
     },
   };
 

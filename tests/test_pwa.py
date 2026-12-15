@@ -52,11 +52,13 @@ def test_precached_urls_resolve(client):
     urls = re.findall(r'"(/[^"]+)"', block)
     assert "/manifest.webmanifest" in urls
     assert "/static/offline.html" in urls
-    # The offline stack (design.md §6): the catalog, the outbox, and the
-    # vendored SQLite-WASM build must be on hand when the connection drops.
+    # The offline stack (design.md §6): the catalog, its worker, the outbox,
+    # and the vendored SQLite-WASM build must be on hand when the connection
+    # drops.
     for url in (
         "/static/js/offline/idb.js",
         "/static/js/offline/catalog.js",
+        "/static/js/offline/catalog.worker.js",
         "/static/js/offline/offline_sync.js",
         "/static/js/offline/outbox.js",
         "/static/vendor/sqlite/sqlite3.js",
@@ -115,6 +117,8 @@ def test_offline_glue_scripts_resolve(client):
     missing one breaks the offline features silently."""
     for path in (
         "/static/js/offline/idb.js",
+        "/static/js/offline/catalog.js",
+        "/static/js/offline/catalog.worker.js",
         "/static/js/offline/offline_sync.js",
         "/static/js/offline/outbox.js",
     ):

@@ -23,18 +23,16 @@
     timer = setTimeout(searchCatalog, 300);
   });
 
-  // The local catalog answers immediately, online or not; it is absent on a
-  // first run before any snapshot has arrived, and a failed search must not
-  // take the picker down with it.
+  // The local catalog answers through the worker, online or not; it is absent
+  // on a first run before any snapshot has arrived, and a failed search must
+  // not take the picker down with it.
   function localSearch(query) {
     if (!window.catalog || !window.catalog.isReady()) {
-      return [];
+      return Promise.resolve([]);
     }
-    try {
-      return window.catalog.searchDrinks(query) || [];
-    } catch (e) {
+    return window.catalog.searchDrinks(query).catch(function () {
       return [];
-    }
+    });
   }
 
   function escapeHtml(value) {
@@ -120,17 +118,28 @@
       return;
     }
 
-    // Local rows show at once; the server may add more when online.
-    const local = pickHtml(localSearch(query));
-    if (local) {
-      results.innerHTML = local;
-    }
+    // The local catalog answers through the worker (asynchronously); the
+    // server may add more when online. Local wins on id.
+    const localRows = localSearch(query);
+
     if (!navigator.onLine) {
-      if (!local) {
-        results.innerHTML = noMatchesHtml(query);
-      }
+      localRows.then(function (rows) {
+        if (requested !== sequence) {
+          return;
+        }
+        const local = pickHtml(rows);
+        results.innerHTML = local || noMatchesHtml(query);
+      });
       return;
     }
+
+    // Show the local rows when they arrive; the server may add more.
+    localRows.then(function (rows) {
+      const local = pickHtml(rows);
+      if (requested === sequence && local) {
+        results.innerHTML = local;
+      }
+    });
 
     fetch("/checkins/pick?q=" + encodeURIComponent(query))
       .then(function (response) {
@@ -142,16 +151,25 @@
       .then(function (html) {
         // A newer keystroke may have won the race; only the latest result
         // may be shown.
-        if (requested === sequence) {
-          results.innerHTML = mergePicks(local, html);
+        if (requested !== sequence) {
+          return;
         }
+        return localRows.then(function (rows) {
+          if (requested === sequence) {
+            results.innerHTML = mergePicks(pickHtml(rows), html);
+          }
+        });
       })
       .catch(function () {
         // The server is unreachable or refused: the local rows (if any)
         // stand; the form's drink_name fallback still resolves a typed name
         // on submit.
         if (requested === sequence) {
-          results.innerHTML = local;
+          localRows.then(function (rows) {
+            if (requested === sequence) {
+              results.innerHTML = pickHtml(rows);
+            }
+          });
         }
       });
   }
