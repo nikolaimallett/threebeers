@@ -54,19 +54,35 @@ def test_precached_urls_resolve(client):
     assert "/static/offline.html" in urls
     # The offline stack (design.md §6): the catalog, its worker, the outbox,
     # and the vendored SQLite-WASM build must be on hand when the connection
-    # drops.
+    # drops. The worker and the nested OPFS proxy worker are listed at the
+    # exact URLs they are fetched at — cache keys carry the query string.
     for url in (
         "/static/js/offline/idb.js",
         "/static/js/offline/catalog.js",
-        "/static/js/offline/catalog.worker.js",
+        "/static/js/offline/catalog.worker.js?sqlite3.dir=/static/vendor/sqlite/",
         "/static/js/offline/offline_sync.js",
         "/static/js/offline/outbox.js",
         "/static/vendor/sqlite/sqlite3.js",
         "/static/vendor/sqlite/sqlite3.wasm",
+        "/static/vendor/sqlite/sqlite3-opfs-async-proxy.js?vfs=opfs",
     ):
         assert url in urls, url
     for url in urls:
         assert client.get(url).status_code == 200
+
+
+def test_precache_holds_the_url_the_worker_is_spawned_at(client):
+    """The precache must hold the exact URL catalog.js spawns its worker at:
+    a cache miss on that URL means no offline catalog, silently. The worker
+    is spawned with ?sqlite3.dir= (the build's mechanism for locating the
+    nested OPFS proxy worker), so the query is part of the URL."""
+    sw = client.get("/sw.js").text
+    block = sw.split("const PRECACHE = [", 1)[1].split("];", 1)[0]
+    urls = re.findall(r'"(/[^"]+)"', block)
+    catalog_js = client.get("/static/js/offline/catalog.js").text
+    spawned = re.search(r'var WORKER_URL =\s*"([^"]+)"', catalog_js)
+    assert spawned, "catalog.js no longer names its worker URL"
+    assert spawned.group(1) in urls
 
 
 def test_offline_page(client):

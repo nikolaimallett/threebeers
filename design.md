@@ -43,12 +43,13 @@ without connectivity to the server.
 ### Client
 
 - SQLite-WASM (official sqlite.org wasm build, vendored) for the offline catalog and search (FTS5).
-  Pinned to **3.55.0** in `app/static/vendor/sqlite/` (the build's FTS5 is compiled in; the snapshot
-  builder skips the FTS tables and search falls back to LIKE only if a future build lacks it). Its
-  OPFS VFS refuses to install on the main thread and blocks on `Atomics.wait()`, which a browser
-  allows only on a cross-origin-isolated page — so the engine runs in a dedicated Web Worker
-  (`app/static/js/offline/catalog.worker.js`), and every response carries COOP/COEP headers
-  (the worker inherits them) — see §6.
+  Pinned to **3.55.0** in `app/static/vendor/sqlite/` — `sqlite3.js`, `sqlite3.wasm`, and
+  `sqlite3-opfs-async-proxy.js`, the async-OPFS proxy the build spawns as a nested worker (the build's
+  FTS5 is compiled in; the snapshot builder skips the FTS tables and search falls back to LIKE only if a
+  future build lacks it). Its OPFS VFS refuses to install on the main thread and blocks on
+  `Atomics.wait()`, which a browser allows only on a cross-origin-isolated page — so the engine runs in
+  a dedicated Web Worker (`app/static/js/offline/catalog.worker.js`), and every response carries
+  COOP/COEP headers (the worker inherits them) — see §6.
 - Vanilla JS otherwise: service worker, offline outbox, snapshot handling, HTMX/Alpine glue. Keep
   custom JS files small and single purpose. IndexedDB access uses `idb` (a tiny vendored wrapper) —
   recorded here so it's a dependency decision, not a surprise.
@@ -325,7 +326,10 @@ file, not IndexedDB)
 - `catalog.db` — SQLite-WASM database in OPFS: `drinks`, `producers`, FTS5 index. The OPFS VFS
   refuses to install on the main thread, so the engine runs in a dedicated Web Worker
   (`catalog.worker.js`); the main-thread `catalog.js` orchestrates the refresh and proxies every
-  SQLite operation over postMessage (search/inserts are asynchronous, `isReady()` is not). Search =
+  SQLite operation over postMessage (search/inserts are asynchronous, `isReady()` is not). The VFS
+  runs its async side in a second, nested worker (the vendored `sqlite3-opfs-async-proxy.js`):
+  `catalog.js` spawns its worker with `?sqlite3.dir=` so the build locates the proxy beside itself,
+  and the precache holds both URLs with their queries — cache keys carry the query string. Search =
   FTS5 queries against the local copy, with a category filter. The snapshot holds live rows only, so
   its tables carry no active/merged or normalized-name columns; the LIKE fallback (used only if FTS
   fails to initialize) is therefore a plain case-insensitive substring of the name.

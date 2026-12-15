@@ -32,8 +32,9 @@ device and sync when you reconnect.
   volume); the backups you already take cover it.
 - The app shell now carries the offline stack, the catalog's SQLite worker
   (the OPFS database runs there — the main thread cannot host it), and the
-  vendored SQLite-WASM build (3.55.0, 1.3 MB). Installed clients pick it up
-  automatically and purge older caches on activation.
+  vendored SQLite-WASM build (3.55.0) with the async-OPFS proxy worker it
+  needs. Installed clients pick it up automatically and purge older caches on
+  activation.
 
 ## 0.2.1 (2026-12-14)
 

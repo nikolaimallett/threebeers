@@ -17,9 +17,23 @@
    no active/merged columns and local search never filters on them.
 
    Loaded as a classic worker by catalog.js; it imports the vendored
-   SQLite-WASM build. */
+   SQLite-WASM build, whose OPFS VFS in turn spawns a second, nested worker
+   (sqlite3-opfs-async-proxy.js, also vendored) to serve the async OPFS
+   handles. catalog.js spawns this worker with ?sqlite3.dir= so the build
+   finds that nested worker beside its own copy. */
 
 "use strict";
+
+// The build tries to install two OPFS VFSes, each spawning its own nested
+// worker; this catalog uses only "opfs" (sqlite3.oo1.OpfsDb), so the unused
+// "opfs-wl" is turned off rather than paid for on every load.
+self.sqlite3ApiConfig = {
+  disable: {
+    vfs: {
+      "opfs-wl": true,
+    },
+  },
+};
 
 importScripts("/static/vendor/sqlite/sqlite3.js");
 

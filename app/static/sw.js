@@ -3,14 +3,19 @@
    Bump VERSION whenever the shell changes; activate moves the visited pages
    into the new cache before purging older ones. */
 
-const VERSION = "12";
+const VERSION = "13";
 const SHELL = `shell-${VERSION}`;
 const OFFLINE_PAGE = "/static/offline.html";
 
 // The app shell (design.md §6): the static assets, the manifest, the icons,
 // the offline.html fallback — and the offline stack itself, so the catalog,
 // the outbox, and the vendored SQLite-WASM build are all on hand the moment
-// the connection drops.
+// the connection drops. The catalog worker and the nested OPFS proxy worker
+// are listed at the exact URLs they are fetched at: cache keys carry the
+// query string, and these are the queries the runtime appends — catalog.js
+// spawns the worker with ?sqlite3.dir= (the build's mechanism for locating
+// the proxy worker inside it), and the build spawns the proxy with
+// ?vfs=opfs.
 const PRECACHE = [
   "/manifest.webmanifest",
   "/static/css/app.css",
@@ -18,12 +23,13 @@ const PRECACHE = [
   "/static/js/pwa.js",
   "/static/js/offline/idb.js",
   "/static/js/offline/catalog.js",
-  "/static/js/offline/catalog.worker.js",
+  "/static/js/offline/catalog.worker.js?sqlite3.dir=/static/vendor/sqlite/",
   "/static/js/offline/offline_sync.js",
   "/static/js/offline/outbox.js",
   "/static/vendor/htmx.min.js",
   "/static/vendor/sqlite/sqlite3.js",
   "/static/vendor/sqlite/sqlite3.wasm",
+  "/static/vendor/sqlite/sqlite3-opfs-async-proxy.js?vfs=opfs",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png",
   "/static/offline.html",
@@ -189,10 +195,15 @@ function staleWhileRevalidate(request) {
       revalidate(request);
       return cached;
     }
-    return fetch(request).then((response) => {
-      store(request, response);
-      return response;
-    });
+    return fetch(request).then(
+      (response) => {
+        store(request, response);
+        return response;
+      },
+      // Offline with nothing cached: the resource simply is not there.
+      // Answer with a failure rather than an unhandled rejection.
+      () => new Response(null, { status: 504 })
+    );
   });
 }
 

@@ -14,7 +14,12 @@
 (function () {
   "use strict";
 
-  var WORKER_URL = "/static/js/offline/catalog.worker.js";
+  // The worker is spawned with ?sqlite3.dir= so the vendored build locates
+  // its nested OPFS proxy worker beside itself (inside a worker the build
+  // reads its script directory from this parameter). The precache must hold
+  // this exact URL — cache keys carry the query string — see sw.js.
+  var WORKER_URL =
+    "/static/js/offline/catalog.worker.js?sqlite3.dir=/static/vendor/sqlite/";
   var META_ID = "snapshot";
 
   var worker = null; // the SQLite engine
@@ -39,6 +44,11 @@
     worker = new Worker(WORKER_URL);
     pending = new Map();
     loaded = new Promise(function (resolve, reject) {
+      // A worker script that fails to load never posts a message; fail init
+      // rather than wait for a hello that cannot come.
+      worker.addEventListener("error", function () {
+        reject(new Error("the catalog worker failed to load"));
+      });
       worker.addEventListener("message", function (event) {
         var msg = event.data;
         if (msg.type === "loaded") {
