@@ -1,8 +1,9 @@
 /* Service worker (design.md §6): precache the app shell, serve navigations
    stale-while-revalidate, fall back to offline.html when offline and uncached.
-   Bump VERSION whenever the shell changes; activate purges older caches. */
+   Bump VERSION whenever the shell changes; activate moves the visited pages
+   into the new cache before purging older ones. */
 
-const VERSION = "9";
+const VERSION = "10";
 const SHELL = `shell-${VERSION}`;
 const OFFLINE_PAGE = "/static/offline.html";
 
@@ -41,7 +42,18 @@ self.addEventListener("activate", (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((key) => key !== SHELL).map((key) => caches.delete(key)))
+        Promise.all(
+          keys
+            .filter((key) => key !== SHELL)
+            .map((key) =>
+              migratePages(key).then(
+                () => caches.delete(key),
+                // A cache that cannot be read stays for the next attempt
+                // rather than being deleted with its pages.
+                () => undefined
+              )
+            )
+        )
       )
       .then(() => self.clients.claim())
       .then(cacheOpenPages)
@@ -50,6 +62,32 @@ self.addEventListener("activate", (event) => {
       })
   );
 });
+
+// A version bump must not empty the page cache: "recently visited pages open
+// offline" (design.md §6) has to survive updates. The precache is versioned;
+// the visited pages move into the new cache before the old one is deleted.
+// Entries the new precache already holds are left behind — they are freshly
+// installed — so only visited pages cross over.
+function migratePages(oldKey) {
+  const precachePaths = new Set(PRECACHE);
+  return caches.open(oldKey).then((oldCache) =>
+    oldCache.keys().then((requests) =>
+      caches.open(SHELL).then((newCache) =>
+        Promise.all(
+          requests
+            .filter((request) => !precachePaths.has(new URL(request.url).pathname))
+            .map((request) =>
+              oldCache.match(request).then((response) => {
+                if (response) {
+                  return newCache.put(request, response);
+                }
+              })
+            )
+        )
+      )
+    )
+  );
+}
 
 self.addEventListener("fetch", (event) => {
   const { request } = event;

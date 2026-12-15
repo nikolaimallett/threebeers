@@ -307,6 +307,8 @@ after a dropped connection never duplicates.
   vendored SQLite-WASM binary, and a small `offline.html` fallback).
 - Navigations: stale-while-revalidate — serve cached copy if present, always revalidate in background.
   This gives "recently visited pages open offline" for free.
+- A version bump moves the visited pages into the new cache before older caches are deleted — only
+  the precache is versioned — so the guarantee above holds across releases.
 - A cached navigation is dropped when its background revalidation comes back bounced to login, so a
   logged-out browser stops serving the previous session's pages.
 - Never cache: `/api/*` POSTs, the login and signup pages. The snapshot GET may be cached by the SW
