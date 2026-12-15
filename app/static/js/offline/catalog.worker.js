@@ -45,6 +45,11 @@ var sqlite3 = null; // the SQLite-WASM module
 var db = null; // the long-lived working catalog handle
 var ftsReady = null; // cached FTS5 availability (null = unknown)
 
+// Bind-key convention: the vendored build resolves oo1 bind keys against the
+// SQL token INCLUDING its leading prefix character, so every bind key below is
+// written ":name" to match the ":name" placeholder in the SQL. A bare "name"
+// key is rejected with "Invalid bind() parameter name".
+
 // --- SQLite-WASM ---------------------------------------------------------
 
 function initSqlite() {
@@ -127,21 +132,21 @@ function applyChanges(delta) {
         sql: "INSERT OR REPLACE INTO producers (id, name, kind, location)" +
              " VALUES (:id, :name, :kind, :location)",
         bind: {
-          id: producer.id,
-          name: producer.name,
-          kind: producer.kind,
-          location: producer.location,
+          ":id": producer.id,
+          ":name": producer.name,
+          ":kind": producer.kind,
+          ":location": producer.location,
         },
       });
       if (hasFts) {
         handle.exec({
           sql: "DELETE FROM producers_fts WHERE producer_id = :id",
-          bind: { id: producer.id },
+          bind: { ":id": producer.id },
         });
         handle.exec({
           sql: "INSERT INTO producers_fts (producer_id, name)" +
                " VALUES (:id, :name)",
-          bind: { id: producer.id, name: producer.name },
+          bind: { ":id": producer.id, ":name": producer.name },
         });
       }
     });
@@ -151,29 +156,29 @@ function applyChanges(delta) {
              " style, abv, vintage) VALUES (:id, :name, :producer_id, :category," +
              " :style, :abv, :vintage)",
         bind: {
-          id: drink.id,
-          name: drink.name,
-          producer_id: drink.producer_id,
-          category: drink.category,
-          style: drink.style,
-          abv: drink.abv,
-          vintage: drink.vintage,
+          ":id": drink.id,
+          ":name": drink.name,
+          ":producer_id": drink.producer_id,
+          ":category": drink.category,
+          ":style": drink.style,
+          ":abv": drink.abv,
+          ":vintage": drink.vintage,
         },
       });
       if (hasFts) {
         handle.exec({
           sql: "DELETE FROM drinks_fts WHERE drink_id = :id",
-          bind: { id: drink.id },
+          bind: { ":id": drink.id },
         });
         handle.exec({
           sql: "INSERT INTO drinks_fts (drink_id, name, producer_name, style)" +
                " VALUES (:id, :name," +
                " (SELECT name FROM producers WHERE id = :producer_id), :style)",
           bind: {
-            id: drink.id,
-            name: drink.name,
-            producer_id: drink.producer_id,
-            style: drink.style,
+            ":id": drink.id,
+            ":name": drink.name,
+            ":producer_id": drink.producer_id,
+            ":style": drink.style,
           },
         });
       }
@@ -231,9 +236,9 @@ function searchDrinks(query, category) {
   if (!match || !ftsAvailable()) {
     // LIKE fallback: a case-insensitive substring of the name. The snapshot
     // carries no normalized column, so this matches raw names.
-    var bind = { pattern: "%" + escapeLike(query.trim()) + "%" };
+    var bind = { ":pattern": "%" + escapeLike(query.trim()) + "%" };
     if (category) {
-      bind.category = category;
+      bind[":category"] = category;
     }
     return (
       db.exec({
@@ -255,7 +260,9 @@ function searchDrinks(query, category) {
            " WHERE drinks_fts MATCH :match " +
            (category ? "AND d.category = :category " : "") +
            "ORDER BY bm25(drinks_fts) LIMIT " + SEARCH_LIMIT,
-      bind: category ? { match: match, category: category } : { match: match },
+      bind: category
+        ? { ":match": match, ":category": category }
+        : { ":match": match },
       rowMode: "object",
     }) || []
   );
@@ -268,21 +275,21 @@ function upsertProducer(handle, producer) {
     sql: "INSERT OR REPLACE INTO producers (id, name, kind, location)" +
          " VALUES (:id, :name, :kind, :location)",
     bind: {
-      id: producer.id,
-      name: producer.name,
-      kind: producer.kind,
-      location: producer.location || null,
+      ":id": producer.id,
+      ":name": producer.name,
+      ":kind": producer.kind,
+      ":location": producer.location || null,
     },
   });
   if (catalogHasFts(handle)) {
     handle.exec({
       sql: "DELETE FROM producers_fts WHERE producer_id = :id",
-      bind: { id: producer.id },
+      bind: { ":id": producer.id },
     });
     handle.exec({
       sql: "INSERT INTO producers_fts (producer_id, name)" +
            " VALUES (:id, :name)",
-      bind: { id: producer.id, name: producer.name },
+      bind: { ":id": producer.id, ":name": producer.name },
     });
   }
 }
@@ -293,29 +300,29 @@ function upsertDrink(handle, drink) {
          " style, abv, vintage) VALUES (:id, :name, :producer_id, :category," +
          " :style, :abv, :vintage)",
     bind: {
-      id: drink.id,
-      name: drink.name,
-      producer_id: drink.producer_id,
-      category: drink.category,
-      style: drink.style || null,
-      abv: drink.abv,
-      vintage: drink.vintage,
+      ":id": drink.id,
+      ":name": drink.name,
+      ":producer_id": drink.producer_id,
+      ":category": drink.category,
+      ":style": drink.style || null,
+      ":abv": drink.abv,
+      ":vintage": drink.vintage,
     },
   });
   if (catalogHasFts(handle)) {
     handle.exec({
       sql: "DELETE FROM drinks_fts WHERE drink_id = :id",
-      bind: { id: drink.id },
+      bind: { ":id": drink.id },
     });
     handle.exec({
       sql: "INSERT INTO drinks_fts (drink_id, name, producer_name, style)" +
            " VALUES (:id, :name," +
            " (SELECT name FROM producers WHERE id = :producer_id), :style)",
       bind: {
-        id: drink.id,
-        name: drink.name,
-        producer_id: drink.producer_id,
-        style: drink.style || null,
+        ":id": drink.id,
+        ":name": drink.name,
+        ":producer_id": drink.producer_id,
+        ":style": drink.style || null,
       },
     });
   }
