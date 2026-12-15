@@ -67,6 +67,31 @@ def test_pages_load_the_pwa_glue(client):
     assert '<script src="/static/js/pwa.js" defer></script>' in html
 
 
+def test_pages_load_the_offline_glue(signed_up_client):
+    """The offline outbox glue loads where offline check-ins and deletes
+    happen (design.md §6): the timeline shows the queued/stuck surface, the
+    check-in form queues offline submissions."""
+    for path in ("/", "/checkins/new"):
+        html = signed_up_client.get(path).text
+        assert '<script src="/static/js/offline/idb.js" defer></script>' in html, path
+        assert (
+            '<script src="/static/js/offline/offline_sync.js" defer></script>' in html
+        ), path
+
+
+def test_offline_glue_scripts_resolve(client):
+    """Every offline module the pages reference must actually be served — a
+    missing one breaks the offline features silently."""
+    for path in (
+        "/static/js/offline/idb.js",
+        "/static/js/offline/offline_sync.js",
+        "/static/js/offline/outbox.js",
+    ):
+        response = client.get(path)
+        assert response.status_code == 200, path
+        assert response.headers["content-type"].startswith("text/javascript"), path
+
+
 def test_responses_are_cross_origin_isolated(client):
     """SQLite-WASM's OPFS VFS blocks on Atomics.wait(), which a browser only
     allows on a cross-origin-isolated page (design.md §2/§6). Every response

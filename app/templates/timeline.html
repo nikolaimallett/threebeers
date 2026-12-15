@@ -5,6 +5,8 @@
 {% block content %}
 <h1>Timeline</h1>
 
+<div id="offline-status"></div>
+
 {% if entries %}
 <ul class="checkin-list">
   {% for entry in entries %}
@@ -19,4 +21,6 @@
 <p>Welcome, {{ user.display_name or user.username }}.</p>
 <p><a href="/checkins/new">Log your first drink.</a></p>
 {% endif %}
+<script src="/static/js/offline/idb.js" defer></script>
+<script src="/static/js/offline/offline_sync.js" defer></script>
 {% endblock %}
