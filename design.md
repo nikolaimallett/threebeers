@@ -309,6 +309,8 @@ after a dropped connection never duplicates.
   This gives "recently visited pages open offline" for free.
 - A version bump moves the visited pages into the new cache before older caches are deleted — only
   the precache is versioned — so the guarantee above holds across releases.
+- A successful form submission clears the cached navigations before its redirect is answered, so the
+  page you land on is never the pre-write copy.
 - A cached navigation is dropped when its background revalidation comes back bounced to login, so a
   logged-out browser stops serving the previous session's pages.
 - Never cache: `/api/*` POSTs, the login and signup pages. The snapshot GET may be cached by the SW

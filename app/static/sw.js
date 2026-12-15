@@ -3,7 +3,7 @@
    Bump VERSION whenever the shell changes; activate moves the visited pages
    into the new cache before purging older ones. */
 
-const VERSION = "10";
+const VERSION = "11";
 const SHELL = `shell-${VERSION}`;
 const OFFLINE_PAGE = "/static/offline.html";
 
@@ -93,8 +93,14 @@ self.addEventListener("fetch", (event) => {
   const { request } = event;
   const url = new URL(request.url);
 
-  // Never touch writes or the JSON API (design.md §6).
-  if (request.method !== "GET" || url.pathname.startsWith("/api/")) {
+  // The JSON API is never touched (design.md §6): the offline stack owns it.
+  if (url.pathname.startsWith("/api/")) {
+    return;
+  }
+  // A form submission is a write: the page it lands on must be the post-write
+  // one, so handleWrite clears the cached navigations once it succeeds.
+  if (request.method !== "GET") {
+    event.respondWith(handleWrite(request));
     return;
   }
   // Auth pages are never cached (design.md §6).
@@ -108,6 +114,41 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(staleWhileRevalidate(plain(request)));
   }
 });
+
+// A form submission: the write may change any page. Once it succeeds and
+// redirects, clear the cached navigations before the response goes back, so
+// the page the browser lands on is fetched fresh — not the pre-write copy the
+// cache would otherwise serve. A submission that fails validation re-renders
+// its form and leaves the cache untouched.
+function handleWrite(request) {
+  return fetch(request).then(async (response) => {
+    if (!response.redirected) {
+      return response;
+    }
+    try {
+      await invalidatePages();
+    } catch (e) {
+      // The write succeeded; a cache we cannot clear must not fail it.
+    }
+    return Response.redirect(response.url, 303);
+  });
+}
+
+// Drop the cached navigations — everything the precache does not hold — so a
+// write is never masked by a cached page. The precache (the offline stack)
+// stays.
+function invalidatePages() {
+  const precachePaths = new Set(PRECACHE);
+  return caches.open(SHELL).then((cache) =>
+    cache.keys().then((requests) =>
+      Promise.all(
+        requests
+          .filter((request) => !precachePaths.has(new URL(request.url).pathname))
+          .map((request) => cache.delete(request))
+      )
+    )
+  );
+}
 
 // The FetchEvent's request carries mode "navigate", which the fetch/Cache
 // APIs handle differently than the plain requests we write the cache with.
