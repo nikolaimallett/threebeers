@@ -52,6 +52,17 @@ def test_precached_urls_resolve(client):
     urls = re.findall(r'"(/[^"]+)"', block)
     assert "/manifest.webmanifest" in urls
     assert "/static/offline.html" in urls
+    # The offline stack (design.md §6): the catalog, the outbox, and the
+    # vendored SQLite-WASM build must be on hand when the connection drops.
+    for url in (
+        "/static/js/offline/idb.js",
+        "/static/js/offline/catalog.js",
+        "/static/js/offline/offline_sync.js",
+        "/static/js/offline/outbox.js",
+        "/static/vendor/sqlite/sqlite3.js",
+        "/static/vendor/sqlite/sqlite3.wasm",
+    ):
+        assert url in urls, url
     for url in urls:
         assert client.get(url).status_code == 200
 
@@ -77,6 +88,17 @@ def test_pages_load_the_offline_glue(signed_up_client):
         assert (
             '<script src="/static/js/offline/offline_sync.js" defer></script>' in html
         ), path
+
+
+def test_checkin_and_creation_forms_load_the_offline_stack(signed_up_client):
+    """The local catalog and the offline modules load where offline creation
+    and local search happen (design.md §6): the check-in form (local-first
+    picker) and the drink/producer creation forms (offline creation)."""
+    for path in ("/checkins/new", "/drinks/new", "/producers/new"):
+        html = signed_up_client.get(path).text
+        assert '<script src="/static/vendor/sqlite/sqlite3.js" defer></script>' in html, path
+        assert '<script src="/static/js/offline/catalog.js" defer></script>' in html, path
+        assert '<script src="/static/js/offline/offline_sync.js" defer></script>' in html, path
 
 
 def test_offline_glue_scripts_resolve(client):

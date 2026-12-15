@@ -154,6 +154,64 @@ def test_delta_is_idempotent(db, producer, drink, tmp_path):
         connection.close()
 
 
+def test_offline_created_rows_are_searchable_at_once(db, producer, tmp_path):
+    """An offline-created producer and drink are inserted into the local
+    catalog on creation (design.md §6), so search finds them right away —
+    before any sync. The upserts are the same statements catalog.js runs."""
+    if not fts5_available(db):
+        pytest.skip("this SQLite build has no FTS5")
+    dest = tmp_path / "catalog.db"
+    build_snapshot(db, dest)
+
+    connection = sqlite3.connect(dest)
+    try:
+        connection.execute(
+            "INSERT OR REPLACE INTO producers (id, name, kind, location)"
+            " VALUES (:id, :name, :kind, :location)",
+            {"id": "p-off", "name": "Offline Brewery", "kind": "brewery", "location": None},
+        )
+        connection.execute(
+            "DELETE FROM producers_fts WHERE producer_id = :id",
+            {"id": "p-off"},
+        )
+        connection.execute(
+            "INSERT INTO producers_fts (producer_id, name) VALUES (:id, :name)",
+            {"id": "p-off", "name": "Offline Brewery"},
+        )
+        connection.execute(
+            "INSERT OR REPLACE INTO drinks (id, name, producer_id, category,"
+            " style, abv, vintage) VALUES (:id, :name, :producer_id, :category,"
+            " :style, :abv, :vintage)",
+            {
+                "id": "d-off",
+                "name": "Offline Beer",
+                "producer_id": "p-off",
+                "category": "beer",
+                "style": None,
+                "abv": None,
+                "vintage": None,
+            },
+        )
+        connection.execute(
+            "DELETE FROM drinks_fts WHERE drink_id = :id",
+            {"id": "d-off"},
+        )
+        connection.execute(
+            "INSERT INTO drinks_fts (drink_id, name, producer_name, style)"
+            " VALUES (:id, :name,"
+            " (SELECT name FROM producers WHERE id = :producer_id), :style)",
+            {"id": "d-off", "name": "Offline Beer", "producer_id": "p-off", "style": None},
+        )
+        connection.commit()
+
+        found = _search_fts(connection, '"offline"*')
+        assert [(row["id"], row["producer_name"]) for row in found] == [
+            ("d-off", "Offline Brewery")
+        ]
+    finally:
+        connection.close()
+
+
 def test_like_fallback_finds_the_seeded_drink(db, producer, drink, tmp_path):
     dest = tmp_path / "catalog.db"
     build_snapshot(db, dest)

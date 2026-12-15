@@ -397,15 +397,20 @@
   }
 
   function insertProducer(producer) {
-    withCatalog(function (handle) {
-      upsertProducer(handle, producer);
-    });
+    // Insert on the working handle: creation happens after init, when the
+    // refresh handles are closed, so exactly one handle is ever open on the
+    // file (the discipline at the top of this file).
+    if (!db) {
+      throw new Error("the catalog is not ready");
+    }
+    upsertProducer(db, producer);
   }
 
   function insertDrink(drink) {
-    withCatalog(function (handle) {
-      upsertDrink(handle, drink);
-    });
+    if (!db) {
+      throw new Error("the catalog is not ready");
+    }
+    upsertDrink(db, drink);
   }
 
   // --- lifecycle ------------------------------------------------------------

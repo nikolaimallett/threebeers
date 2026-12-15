@@ -1,10 +1,10 @@
 /* offline_sync.js — the browser glue for the offline outbox (design.md §6).
 
    Wires the pure flush logic (outbox.js) to IndexedDB and fetch: queues
-   check-ins and deletes made while offline, flushes the outbox on load and
-   whenever the connection returns, and surfaces what is queued or stuck. It
-   is enhancement only — every page works with JS disabled, and nothing here
-   runs unless this script is included.
+   check-ins, deletes, and offline-created drinks/producers, flushes the
+   outbox on load and whenever the connection returns, and surfaces what is
+   queued or stuck. It is enhancement only — every page works with JS
+   disabled, and nothing here runs unless this script is included.
 
    The flush logic itself is loaded as an ES module (outbox.js) via dynamic
    import, so the queueing and UI below are available even before it arrives.
@@ -78,10 +78,12 @@
       return response.json();
     },
     postDrink: async function (record) {
-      return postCatalog("/api/drinks", record.payload);
+      // The API stores the row under the record's client-generated id
+      // (design.md §5), so the id rides in the body.
+      return postCatalog("/api/drinks", withId(record));
     },
     postProducer: async function (record) {
-      return postCatalog("/api/producers", record.payload);
+      return postCatalog("/api/producers", withId(record));
     },
     postPhoto: async function (record, photo) {
       var form = new FormData();
@@ -107,6 +109,12 @@
       return settleFrom(response);
     },
   };
+
+  // The record's id is the id the server stores the row under (design.md §5);
+  // the payload carries the fields, the record carries the identity.
+  function withId(record) {
+    return Object.assign({}, record.payload || {}, { id: record.id });
+  }
 
   async function postCatalog(path, payload) {
     var response = await fetch(path, {
@@ -156,8 +164,8 @@
   }
 
   // Queue a check-in made while offline. The drink must already be chosen (a
-  // drink_id); the local picker that makes that possible offline lands with
-  // the next slice. Photo bytes ride along in the record (design.md §6).
+  // drink_id — the local picker makes that possible offline). Photo bytes
+  // ride along in the record (design.md §6).
   async function queueCheckin(form) {
     var drinkId = form.querySelector("#drink-id").value;
     if (!drinkId) {
@@ -211,6 +219,81 @@
       status: "pending",
       last_error: null,
     });
+  }
+
+  // A value the server would refuse rides along as typed — the item goes
+  // stuck with the server's own error — instead of being silently mangled.
+  function toNumber(raw) {
+    var value = Number(raw);
+    return isFinite(value) ? value : raw;
+  }
+
+  // Offline-created rows are inserted into the local catalog on creation so
+  // they are searchable offline right away (design.md §6). A catalog that is
+  // not ready yet (an offline first run, before any snapshot has arrived)
+  // simply does not get the row; the queued record is what matters.
+  function insertIntoCatalog(op, record) {
+    if (!window.catalog || !window.catalog.isReady()) {
+      return;
+    }
+    try {
+      if (op === "drink") {
+        window.catalog.insertDrink(Object.assign({ id: record.id }, record.payload));
+      } else {
+        window.catalog.insertProducer(Object.assign({ id: record.id }, record.payload));
+      }
+    } catch (e) {
+      /* the queue stands on its own */
+    }
+  }
+
+  // Queue a drink created while offline. The producer it names may itself be
+  // queued (the producer -> drink chain): the outbox flushes oldest-first, so
+  // the producer lands before the drink that points at it.
+  async function queueDrink(form) {
+    var abv = form.querySelector('input[name="abv"]').value.trim();
+    var vintage = form.querySelector('input[name="vintage"]').value.trim();
+    var record = {
+      id: newId(),
+      op: "drink",
+      payload: {
+        name: form.querySelector('input[name="name"]').value,
+        producer_id: form.querySelector('select[name="producer_id"]').value,
+        category: form.querySelector('select[name="category"]').value,
+        style: form.querySelector('input[name="style"]').value || null,
+        abv: abv === "" ? null : toNumber(abv),
+        vintage: vintage === "" ? null : toNumber(vintage),
+        notes: form.querySelector('textarea[name="notes"]').value || null,
+        created_at: new Date().toISOString(),
+      },
+      created_at: new Date().toISOString(),
+      status: "pending",
+      last_error: null,
+    };
+    insertIntoCatalog("drink", record);
+    await saveRecord(record);
+    return record.id;
+  }
+
+  // Queue a producer created while offline.
+  async function queueProducer(form) {
+    var record = {
+      id: newId(),
+      op: "producer",
+      payload: {
+        name: form.querySelector('input[name="name"]').value,
+        kind: form.querySelector('select[name="kind"]').value,
+        location: form.querySelector('input[name="location"]').value || null,
+        notes: form.querySelector('textarea[name="notes"]').value || null,
+        created_at: new Date().toISOString(),
+      },
+      created_at: new Date().toISOString(),
+      status: "pending",
+      last_error: null,
+    };
+    insertIntoCatalog("producer", record);
+    await saveRecord(record);
+    return record.id;
   }
 
   // --- flushing --------------------------------------------------------------
@@ -279,19 +362,63 @@
 
   // --- form wiring ------------------------------------------------------------
 
+  // Where a queued row sends the browser: the same handoff the server would
+  // have made, with the queued row's id riding in the URL so the next form in
+  // the chain can fill itself from the outbox.
+  function returnToValue(form) {
+    var input = form.querySelector('input[name="return_to"]');
+    return input ? input.value : "";
+  }
+
+  function drinkRedirect(form, id) {
+    if (returnToValue(form) === "/checkins/new") {
+      return "/checkins/new?drink_id=" + encodeURIComponent(id);
+    }
+    return "/";
+  }
+
+  function producerRedirect(form, id) {
+    if (returnToValue(form) === "/drinks/new") {
+      return "/drinks/new?producer_id=" + encodeURIComponent(id);
+    }
+    return "/";
+  }
+
+  // Queue a form's submission while offline; if the queue itself cannot be
+  // written (no IndexedDB), post the form as usual so the failure is visible
+  // rather than silent (design.md §2).
+  function queueOrSubmit(form, queue) {
+    return function (event) {
+      if (!navigator.onLine) {
+        event.preventDefault();
+        queue(form)
+          .then(function (destination) {
+            window.location = destination;
+          })
+          .catch(function () {
+            form.submit();
+          });
+      }
+    };
+  }
+
   function wireCheckinForm() {
     var form = document.querySelector('form[action="/checkins/new"]');
     if (!form) {
       return;
     }
+    // Offline with a drink chosen: queue instead of posting. Otherwise the
+    // form posts as usual (and fails visibly offline — design.md §2).
     form.addEventListener("submit", function (event) {
-      // Offline with a drink chosen: queue instead of posting. Otherwise the
-      // form posts as usual (and fails visibly offline — design.md §2).
       if (!navigator.onLine && form.querySelector("#drink-id").value) {
         event.preventDefault();
-        queueCheckin(form).then(function () {
-          window.location = "/";
-        });
+        queueCheckin(form)
+          .then(function () {
+            window.location = "/";
+          })
+          .catch(function () {
+            form.submit();
+          });
       }
     });
   }
@@ -309,9 +436,107 @@
     form.addEventListener("submit", function (event) {
       if (!navigator.onLine) {
         event.preventDefault();
-        queueDelete(checkinId).then(function () {
-          window.location = "/";
+        queueDelete(checkinId)
+          .then(function () {
+            window.location = "/";
+          })
+          .catch(function () {
+            form.submit();
+          });
+      }
+    });
+  }
+
+  function wireDrinkForm() {
+    var form = document.querySelector('form[action="/drinks/new"]');
+    if (!form) {
+      return;
+    }
+    form.addEventListener(
+      "submit",
+      queueOrSubmit(form, function (f) {
+        return queueDrink(f).then(function (id) {
+          return drinkRedirect(f, id);
         });
+      })
+    );
+  }
+
+  function wireProducerForm() {
+    var form = document.querySelector('form[action="/producers/new"]');
+    if (!form) {
+      return;
+    }
+    form.addEventListener(
+      "submit",
+      queueOrSubmit(form, function (f) {
+        return queueProducer(f).then(function (id) {
+          return producerRedirect(f, id);
+        });
+      })
+    );
+  }
+
+  // --- filling forms from the outbox -------------------------------------------
+
+  // The check-in form re-opened after an offline drink creation carries the
+  // queued drink's id in the URL: fill the form from the queued record so
+  // the chain continues without a server round-trip.
+  function fillQueuedDrinkIntoCheckinForm() {
+    var search = document.getElementById("drink-search");
+    var drinkId = document.getElementById("drink-id");
+    if (!search || !drinkId) {
+      return;
+    }
+    var wanted = new URLSearchParams(window.location.search).get("drink_id");
+    if (!wanted) {
+      return;
+    }
+    pendingRecords().then(function (records) {
+      var record = records.find(function (item) {
+        return item.op === "drink" && item.id === wanted;
+      });
+      if (!record) {
+        return;
+      }
+      drinkId.value = record.id;
+      search.value = (record.payload && record.payload.name) || "";
+    });
+  }
+
+  // The drink form's producer select only holds producers the server knew
+  // about when the page rendered: add the queued ones so a producer created
+  // offline can be picked, and honour a producer_id the URL names.
+  function injectQueuedProducers() {
+    var select = document.querySelector('select[name="producer_id"]');
+    if (!select) {
+      return;
+    }
+    pendingRecords().then(function (records) {
+      records.forEach(function (record) {
+        if (record.op !== "producer") {
+          return;
+        }
+        var already = Array.prototype.some.call(select.options, function (option) {
+          return option.value === record.id;
+        });
+        if (already) {
+          return;
+        }
+        var option = document.createElement("option");
+        option.value = record.id;
+        option.textContent = (record.payload && record.payload.name) + " (queued)";
+        select.appendChild(option);
+      });
+      var wanted = new URLSearchParams(window.location.search).get("producer_id");
+      if (!wanted || select.value) {
+        return;
+      }
+      var found = Array.prototype.some.call(select.options, function (option) {
+        return option.value === wanted;
+      });
+      if (found) {
+        select.value = wanted;
       }
     });
   }
@@ -337,6 +562,10 @@
         idbDb = opened;
         wireCheckinForm();
         wireDeleteForm();
+        wireDrinkForm();
+        wireProducerForm();
+        fillQueuedDrinkIntoCheckinForm();
+        injectQueuedProducers();
         return render();
       })
       .catch(function () {

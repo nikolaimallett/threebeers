@@ -1,6 +1,8 @@
-// Drink picker for the check-in form (flows.md: check-in). Debounced search
-// against the server; picking a result sets the hidden drink_id. Without JS
-// the form's plain drink_name text input is the fallback — this file is
+// Drink picker for the check-in form (flows.md: check-in). Searches the
+// local offline catalog first — it answers at once, online or not — then the
+// server when online, and merges the two with local winning on id
+// (design.md §6). Picking a result sets the hidden drink_id. Without JS the
+// form's plain drink_name text input is the fallback — this file is
 // enhancement only.
 (function () {
   const search = document.getElementById("drink-search");
@@ -21,6 +23,94 @@
     timer = setTimeout(searchCatalog, 300);
   });
 
+  // The local catalog answers immediately, online or not; it is absent on a
+  // first run before any snapshot has arrived, and a failed search must not
+  // take the picker down with it.
+  function localSearch(query) {
+    if (!window.catalog || !window.catalog.isReady()) {
+      return [];
+    }
+    try {
+      return window.catalog.searchDrinks(query) || [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function escapeHtml(value) {
+    const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+    return String(value == null ? "" : value).replace(
+      /[&<>"']/g,
+      function (char) {
+        return entities[char];
+      }
+    );
+  }
+
+  // The same markup the server's pick partial renders, so a pick behaves
+  // identically wherever the row came from.
+  function pickHtml(rows) {
+    if (!rows.length) {
+      return "";
+    }
+    const items = rows
+      .map(function (row) {
+        const label =
+          row.name + " — " + (row.producer_name || "") + ", " + (row.category || "");
+        return (
+          '<li><button type="button" data-drink-id="' +
+          escapeHtml(row.id) +
+          '" data-drink-name="' +
+          escapeHtml(row.name) +
+          '">' +
+          escapeHtml(label) +
+          "</button></li>"
+        );
+      })
+      .join("");
+    return '<ul class="pick-results">' + items + "</ul>";
+  }
+
+  // The same handoff the server offers when nothing matched: the drink
+  // creation form, pre-filled, returning here with the drink chosen.
+  function noMatchesHtml(query) {
+    const url =
+      "/drinks/new?name=" +
+      encodeURIComponent(query.trim()) +
+      "&return_to=/checkins/new";
+    return '<p>No matches. <a href="' + url + '">Create this drink</a></p>';
+  }
+
+  // Merge local and server picks: local wins on id (design.md §6). The
+  // server fragment may carry a "create this drink" message instead of rows;
+  // it is kept when nothing matched anywhere.
+  function mergePicks(localHtml, serverHtml) {
+    if (!localHtml) {
+      return serverHtml;
+    }
+    const parser = new DOMParser();
+    const localDoc = parser.parseFromString("<body>" + localHtml + "</body>", "text/html");
+    const serverDoc = parser.parseFromString("<body>" + serverHtml + "</body>", "text/html");
+    const seen = {};
+    const items = [];
+    [localDoc, serverDoc].forEach(function (doc) {
+      doc.querySelectorAll("li").forEach(function (item) {
+        const button = item.querySelector("[data-drink-id]");
+        const id = button && button.getAttribute("data-drink-id");
+        if (!id || seen[id]) {
+          return;
+        }
+        seen[id] = true;
+        items.push(item.outerHTML);
+      });
+    });
+    if (!items.length) {
+      const message = serverDoc.querySelector("p");
+      return message ? message.outerHTML : noMatchesHtml(search.value);
+    }
+    return '<ul class="pick-results">' + items.join("") + "</ul>";
+  }
+
   function searchCatalog() {
     const query = search.value.trim();
     sequence += 1;
@@ -29,15 +119,39 @@
       results.innerHTML = "";
       return;
     }
+
+    // Local rows show at once; the server may add more when online.
+    const local = pickHtml(localSearch(query));
+    if (local) {
+      results.innerHTML = local;
+    }
+    if (!navigator.onLine) {
+      if (!local) {
+        results.innerHTML = noMatchesHtml(query);
+      }
+      return;
+    }
+
     fetch("/checkins/pick?q=" + encodeURIComponent(query))
       .then(function (response) {
+        if (!response.ok) {
+          throw new Error("the server did not answer");
+        }
         return response.text();
       })
       .then(function (html) {
         // A newer keystroke may have won the race; only the latest result
         // may be shown.
         if (requested === sequence) {
-          results.innerHTML = html;
+          results.innerHTML = mergePicks(local, html);
+        }
+      })
+      .catch(function () {
+        // The server is unreachable or refused: the local rows (if any)
+        // stand; the form's drink_name fallback still resolves a typed name
+        // on submit.
+        if (requested === sequence) {
+          results.innerHTML = local;
         }
       });
   }

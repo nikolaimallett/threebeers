@@ -2,17 +2,26 @@
    stale-while-revalidate, fall back to offline.html when offline and uncached.
    Bump VERSION whenever the shell changes; activate purges older caches. */
 
-const VERSION = "8";
+const VERSION = "9";
 const SHELL = `shell-${VERSION}`;
 const OFFLINE_PAGE = "/static/offline.html";
 
-// The app shell. M3 appends the vendored SQLite-WASM binary here.
+// The app shell (design.md §6): the static assets, the manifest, the icons,
+// the offline.html fallback — and the offline stack itself, so the catalog,
+// the outbox, and the vendored SQLite-WASM build are all on hand the moment
+// the connection drops.
 const PRECACHE = [
   "/manifest.webmanifest",
   "/static/css/app.css",
   "/static/js/checkin_picker.js",
   "/static/js/pwa.js",
+  "/static/js/offline/idb.js",
+  "/static/js/offline/catalog.js",
+  "/static/js/offline/offline_sync.js",
+  "/static/js/offline/outbox.js",
   "/static/vendor/htmx.min.js",
+  "/static/vendor/sqlite/sqlite3.js",
+  "/static/vendor/sqlite/sqlite3.wasm",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png",
   "/static/offline.html",
