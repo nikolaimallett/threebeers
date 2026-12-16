@@ -94,6 +94,20 @@ function settle(result, record, sent, stuck, sentIds) {
   }
 }
 
+// The server has the check-in; its photos still have to arrive. Upload them
+// and settle: a photo that will not upload keeps the record stuck, and the
+// next flush re-posts the check-in (an idempotent no-op) and retries the
+// photos, so nothing is dropped and nothing is duplicated.
+async function settleCheckin(record, adapters, sent, stuck, sentIds) {
+  const photoError = await uploadPhotos(record, adapters);
+  if (photoError === null) {
+    sent.push(record.id);
+    sentIds.add(record.id);
+  } else {
+    stuck.push({ ...record, status: "stuck", last_error: photoError });
+  }
+}
+
 // Post a run of consecutive check-ins as one batch and settle each.
 async function flushCheckins(run, records, adapters, sent, stuck, sentIds) {
   const result = await adapters.postCheckins(run.map(checkinBody));
@@ -104,18 +118,13 @@ async function flushCheckins(run, records, adapters, sent, stuck, sentIds) {
   }
   for (const record of run) {
     if (accepted.has(record.id)) {
-      const photoError = await uploadPhotos(record, adapters);
-      if (photoError === null) {
-        sent.push(record.id);
-        sentIds.add(record.id);
-      } else {
-        stuck.push({ ...record, status: "stuck", last_error: photoError });
-      }
+      await settleCheckin(record, adapters, sent, stuck, sentIds);
     } else {
       const error = rejected.get(record.id) || "the server did not accept it";
       if (await repostDrinkThenRetry(record, records, sentIds, adapters)) {
-        sent.push(record.id);
-        sentIds.add(record.id);
+        // The re-posted drink landed and the check-in was accepted on the
+        // retry — settle it exactly like a first-pass accept, photos and all.
+        await settleCheckin(record, adapters, sent, stuck, sentIds);
       } else {
         stuck.push({ ...record, status: "stuck", last_error: error });
       }
@@ -147,8 +156,15 @@ export async function flushQueue(records, adapters) {
       }
       await flushCheckins(run, records, adapters, sent, stuck, sentIds);
     } else if (record.op === "drink" || record.op === "producer") {
-      settle(await postCatalogRow(record, adapters), record, sent, stuck, sentIds);
-      index += 1;
+      if (sentIds.has(record.id)) {
+        // A check-in's re-post already flushed this row; posting it again
+        // would be a wasted round-trip, so settle it as sent without a post.
+        sent.push(record.id);
+        index += 1;
+      } else {
+        settle(await postCatalogRow(record, adapters), record, sent, stuck, sentIds);
+        index += 1;
+      }
     } else if (record.op === "delete") {
       settle(await adapters.deleteCheckin(record), record, sent, stuck, sentIds);
       index += 1;

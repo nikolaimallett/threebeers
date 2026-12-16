@@ -182,6 +182,77 @@ test("a refused check-in re-posts its offline drink and is sent", async () => {
   assert.equal(checkinAttempts, 2);
 });
 
+test("a check-in re-posted after its drink uploads its photos", async () => {
+  // The check-in is queued before its offline drink: the first post is
+  // refused for the unknown drink, the recovery re-posts the drink (which
+  // succeeds), and the accepted check-in must still get its photos up — and
+  // the drink must not be posted a second time by the main loop.
+  let drinkPosts = 0;
+  let checkinAttempts = 0;
+  const { adapters, calls } = fakeAdapters({
+    postDrink: () => {
+      drinkPosts += 1;
+      return { ok: true };
+    },
+    postCheckins: () => {
+      checkinAttempts += 1;
+      return checkinAttempts === 1
+        ? { accepted: [], rejected: [{ id: "c1", error: "That drink doesn't exist." }] }
+        : { accepted: ["c1"], rejected: [] };
+    },
+  });
+  const records = [
+    record({
+      id: "c1",
+      payload: {
+        drink_id: "d1",
+        photos: [{ id: "ph1", name: "a.jpg", type: "image/jpeg", bytes: "..." }],
+      },
+    }),
+    record({ id: "d1", op: "drink", payload: { name: "Test Beer", producer_id: "p1" } }),
+  ];
+
+  const result = await flushQueue(records, adapters);
+
+  assert.deepEqual(result.sent, ["c1", "d1"]);
+  assert.deepEqual(result.stuck, []);
+  assert.deepEqual(
+    calls.postPhoto.map((call) => call.photo.id),
+    ["ph1"]
+  );
+  assert.equal(drinkPosts, 1);
+});
+
+test("a check-in re-posted after its drink is stuck when its photos fail", async () => {
+  // The check-in lands server-side but a photo will not upload: it stays
+  // stuck (the drink itself flushed), and the next flush re-posts the
+  // check-in as a no-op and retries the photos.
+  let checkinAttempts = 0;
+  const { adapters } = fakeAdapters({
+    postCheckins: () => {
+      checkinAttempts += 1;
+      return checkinAttempts === 1
+        ? { accepted: [], rejected: [{ id: "c1", error: "That drink doesn't exist." }] }
+        : { accepted: ["c1"], rejected: [] };
+    },
+    postPhoto: () => ({ ok: false, error: "Photos must be 10 MB or smaller." }),
+  });
+  const records = [
+    record({
+      id: "c1",
+      payload: { drink_id: "d1", photos: [{ id: "ph1", name: "a.jpg" }] },
+    }),
+    record({ id: "d1", op: "drink", payload: { name: "Test Beer", producer_id: "p1" } }),
+  ];
+
+  const result = await flushQueue(records, adapters);
+
+  assert.deepEqual(result.sent, ["d1"]);
+  assert.equal(result.stuck.length, 1);
+  assert.equal(result.stuck[0].id, "c1");
+  assert.equal(result.stuck[0].last_error, "Photos must be 10 MB or smaller.");
+});
+
 test("a check-in with no offline drink to re-post is stuck", async () => {
   const { adapters } = fakeAdapters({
     postCheckins: () => ({ accepted: [], rejected: [{ id: "c1", error: "That drink doesn't exist." }] }),
