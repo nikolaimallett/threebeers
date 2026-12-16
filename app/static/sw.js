@@ -3,7 +3,7 @@
    Bump VERSION whenever the shell changes; activate moves the visited pages
    into the new cache before purging older ones. */
 
-const VERSION = "20";
+const VERSION = "21";
 const SHELL = `shell-${VERSION}`;
 const OFFLINE_PAGE = "/static/offline.html";
 
