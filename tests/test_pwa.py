@@ -120,12 +120,15 @@ def test_pages_load_the_offline_glue(signed_up_client):
 def test_checkin_and_creation_forms_load_the_offline_stack(signed_up_client):
     """The local catalog and the offline modules load where offline creation
     and local search happen (design.md §6): the check-in form (local-first
-    picker) and the drink/producer creation forms (offline creation)."""
+    picker) and the drink/producer creation forms (offline creation). The
+    SQLite engine is deliberately NOT among them — it runs in the catalog
+    worker, which importScripts its own copy; the main thread loading it was
+    440K of dead weight on every one of these forms."""
     for path in ("/checkins/new", "/drinks/new", "/producers/new"):
         html = signed_up_client.get(path).text
-        assert '<script src="/static/vendor/sqlite/sqlite3.js" defer></script>' in html, path
         assert '<script src="/static/js/offline/catalog.js" defer></script>' in html, path
         assert '<script src="/static/js/offline/offline_sync.js" defer></script>' in html, path
+        assert '<script src="/static/vendor/sqlite/sqlite3.js" defer></script>' not in html, path
 
 
 def test_offline_glue_scripts_resolve(client):
