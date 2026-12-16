@@ -15,10 +15,21 @@
   let timer = null;
   let sequence = 0;
 
+  // The offline sync answers a drink error in the form under #drink-error
+  // (server- or client-rendered); a changed drink field makes it stale, so
+  // it goes with the change.
+  function clearDrinkError() {
+    const error = document.getElementById("drink-error");
+    if (error) {
+      error.remove();
+    }
+  }
+
   search.addEventListener("input", function () {
     // Editing invalidates a previous pick; the server falls back to
     // resolving drink_name.
     drinkId.value = "";
+    clearDrinkError();
     clearTimeout(timer);
     timer = setTimeout(searchCatalog, 300);
   });
@@ -189,6 +200,7 @@
     drinkId.value = item.getAttribute("data-drink-id");
     search.value = item.getAttribute("data-drink-name");
     results.innerHTML = "";
+    clearDrinkError();
   });
 
   // A form re-rendered after a failed submit carries the typed name without

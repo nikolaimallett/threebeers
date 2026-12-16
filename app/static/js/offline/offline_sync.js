@@ -164,8 +164,8 @@
   }
 
   // Queue a check-in made while offline. The drink must already be chosen (a
-  // drink_id — the local picker makes that possible offline). Photo bytes
-  // ride along in the record (design.md §6).
+  // drink_id — the picker or an offline name resolution provides it). Photo
+  // bytes ride along in the record (design.md §6).
   async function queueCheckin(form) {
     var drinkId = form.querySelector("#drink-id").value;
     if (!drinkId) {
@@ -401,24 +401,89 @@
     };
   }
 
+  // The drink field's error slot: the server renders its own span on a
+  // re-render (same id); this reuses or creates it, so an offline submit
+  // that cannot queue answers in the form instead of dying at the network.
+  function showDrinkError(form, message) {
+    var slot = form.querySelector("#drink-error");
+    if (!slot) {
+      slot = document.createElement("span");
+      slot.id = "drink-error";
+      slot.className = "error";
+      slot.setAttribute("role", "alert");
+      var anchor = form.querySelector("#pick-results");
+      if (anchor) {
+        anchor.parentNode.insertBefore(slot, anchor.nextSibling);
+      } else {
+        form.appendChild(slot);
+      }
+    }
+    slot.textContent = message;
+  }
+
+  // Queue the check-in and leave for the timeline. A queue that cannot be
+  // written says so in the form: posting as usual would only fail at the
+  // network, offline.
+  function queueAndRedirect(form) {
+    queueCheckin(form)
+      .then(function (queued) {
+        if (queued) {
+          window.location = "/";
+        } else {
+          showDrinkError(form, "Drink is required.");
+        }
+      })
+      .catch(function () {
+        showDrinkError(form, "The check-in could not be saved.");
+      });
+  }
+
   function wireCheckinForm() {
     var form = document.querySelector('form[action="/checkins/new"]');
     if (!form) {
       return;
     }
-    // Offline with a drink chosen: queue instead of posting. Otherwise the
-    // form posts as usual (and fails visibly offline — design.md §2).
+    // Offline, the raw post would die at the network, so it never goes out:
+    // the submit queues instead (design.md §6 — never silently drop input).
+    // A drink chosen queues straight away; with nothing chosen, the typed
+    // name resolves against the local catalog first — the offline stand-in
+    // for the server's drink_name resolution (flows.md: check-in). The
+    // JS-disabled form still posts as usual and fails visibly (design.md
+    // §2); this handler is the JS path.
     form.addEventListener("submit", function (event) {
-      if (!navigator.onLine && form.querySelector("#drink-id").value) {
-        event.preventDefault();
-        queueCheckin(form)
-          .then(function () {
-            window.location = "/";
-          })
-          .catch(function () {
-            form.submit();
-          });
+      if (navigator.onLine) {
+        return;
       }
+      event.preventDefault();
+      var drinkId = form.querySelector("#drink-id").value;
+      if (drinkId) {
+        queueAndRedirect(form);
+        return;
+      }
+      var name = form.querySelector("#drink-search").value.trim();
+      if (!name) {
+        showDrinkError(form, "Drink is required.");
+        return;
+      }
+      if (!window.catalog || !window.catalog.isReady()) {
+        showDrinkError(form, "The offline catalog is not available.");
+        return;
+      }
+      window.catalog
+        .searchDrinks(name)
+        .then(function (rows) {
+          if (rows.length === 1 && rows[0].id) {
+            form.querySelector("#drink-id").value = rows[0].id;
+            queueAndRedirect(form);
+          } else if (rows.length > 1) {
+            showDrinkError(form, "Multiple drinks match that name.");
+          } else {
+            showDrinkError(form, "No drink matches that name.");
+          }
+        })
+        .catch(function () {
+          showDrinkError(form, "The offline catalog is not available.");
+        });
     });
   }
 
