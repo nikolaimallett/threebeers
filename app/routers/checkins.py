@@ -33,7 +33,13 @@ from app.checkins import (
 )
 from app.db import get_db
 from app.models import Checkin, Drink, Photo, User
-from app.photos import PhotoError, ProcessedPhoto, process_photo
+from app.photos import (
+    PhotoError,
+    ProcessedPhoto,
+    process_photo,
+    read_upload_capped,
+    store_photo,
+)
 from app.search import search_catalog
 from app.security import get_current_user, verify_csrf_token
 from app.util import format_timestamp, new_id, utcnow_iso
@@ -177,7 +183,7 @@ async def checkin_create(
     for photo in photos:
         if "photos" not in errors:
             try:
-                processed_photos.append(process_photo(await photo.read()))
+                processed_photos.append(process_photo(await read_upload_capped(photo)))
             except PhotoError as exc:
                 errors["photos"] = str(exc)
 
@@ -208,27 +214,12 @@ async def checkin_create(
     db.commit()
 
     # Only the transcoded JPEG + thumbnail are kept; the original is
-    # discarded (design.md §2). Paths are volume-relative (design.md §4).
+    # discarded (design.md §2). Paths are volume-relative (design.md §4);
+    # store_photo holds the containment check so a malformed id can never
+    # reach a path outside the photos directory.
     photos_dir = request.app.state.photos_dir
     for processed in processed_photos:
-        photo_id = new_id()
-        directory = photos_dir / checkin.id
-        directory.mkdir(parents=True, exist_ok=True)
-        image_path = directory / f"{photo_id}.jpg"
-        image_path.write_bytes(processed.image_bytes)
-        thumb_path = directory / f"{photo_id}_thumb.jpg"
-        thumb_path.write_bytes(processed.thumb_bytes)
-        db.add(
-            Photo(
-                id=photo_id,
-                checkin_id=checkin.id,
-                path=f"photos/{checkin.id}/{photo_id}.jpg",
-                thumb_path=f"photos/{checkin.id}/{photo_id}_thumb.jpg",
-                width=processed.width,
-                height=processed.height,
-                created_at=utcnow_iso(),
-            )
-        )
+        store_photo(db, photos_dir, checkin, new_id(), processed)
     db.commit()
 
     # flows.md: return to the timeline with the new check-in at the top.

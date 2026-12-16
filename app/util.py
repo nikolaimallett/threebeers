@@ -1,10 +1,23 @@
 """ID and timestamp helpers (design.md §4: TEXT ids using the UUIDv7 scheme;
 UTC ISO 8601 timestamps)."""
 
+import re
 import secrets
 import time
 import uuid
 from datetime import UTC, datetime
+
+# The UUID hex shape design.md §4 names for client-generated ids. Ids a client
+# supplies reach file paths and the API, so they are validated against this at
+# the door — a traversal-shaped id is refused before it can touch a path.
+_ID_SHAPE = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE
+)
+
+
+def is_valid_id(raw: str) -> bool:
+    """True when ``raw`` has the shape of a client-generated id (UUIDv7 hex)."""
+    return bool(_ID_SHAPE.fullmatch(raw or ""))
 
 
 def new_id() -> str:
