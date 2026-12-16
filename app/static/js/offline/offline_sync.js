@@ -14,8 +14,6 @@
 (function () {
   "use strict";
 
-  var DB_NAME = "threebeers-offline";
-  var STORES = ["meta", "outbox"]; // the same stores catalog.js opens
   var OUTBOX = "outbox";
 
   var idbDb = null; // IndexedDB handle
@@ -144,7 +142,7 @@
   // --- queueing --------------------------------------------------------------
 
   function openIdb() {
-    return window.idb.open(DB_NAME, STORES);
+    return window.idb.open(window.idb.DB_NAME, window.idb.STORES);
   }
 
   function pendingRecords() {
@@ -196,7 +194,7 @@
       op: "checkin",
       payload: {
         drink_id: drinkId,
-        rating: rating === "" ? null : Number(rating),
+        rating: rating === "" ? null : toNumber(rating),
         note: form.querySelector('textarea[name="note"]').value || null,
         venue: form.querySelector('input[name="venue"]').value || null,
         created_at: new Date().toISOString(),
@@ -320,6 +318,37 @@
 
   // --- the queued / stuck surface (design.md §6: never a hidden log) --------
 
+  // What a queued record is called on the surface. The queue holds check-ins,
+  // deletes, drinks, and producers alike; the copy used to say "drinks" for
+  // all of them, so each now names itself.
+  var OP_NOUNS = {
+    checkin: "check-in",
+    delete: "deletion",
+    drink: "drink",
+    producer: "producer",
+  };
+
+  function queuedCopy(records) {
+    var counts = {};
+    records.forEach(function (record) {
+      var noun = OP_NOUNS[record.op] || "item";
+      counts[noun] = (counts[noun] || 0) + 1;
+    });
+    var parts = Object.keys(counts).sort().map(function (noun) {
+      return counts[noun] === 1 ? "1 " + noun : counts[noun] + " " + noun + "s";
+    });
+    var list =
+      parts.length === 1
+        ? parts[0]
+        : parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1];
+    return (
+      list +
+      (records.length === 1
+        ? " is queued — it will sync when connected."
+        : " are queued — they will sync when connected.")
+    );
+  }
+
   async function render() {
     var mount = document.getElementById("offline-status");
     if (!mount || !idbDb) {
@@ -336,10 +365,7 @@
     if (pending.length) {
       var queued = document.createElement("p");
       queued.className = "offline-queued";
-      queued.textContent =
-        pending.length === 1
-          ? "1 drink is queued — it will sync when connected."
-          : pending.length + " drinks are queued — they will sync when connected.";
+      queued.textContent = queuedCopy(pending);
       mount.appendChild(queued);
     }
     if (stuck.length) {
@@ -511,31 +537,18 @@
     });
   }
 
-  function wireDrinkForm() {
-    var form = document.querySelector('form[action="/drinks/new"]');
+  // The drink and producer creation forms queue the same way offline: queue
+  // the row, then leave for the next form in the chain (or the timeline).
+  function wireCreateForm(selector, queue, redirect) {
+    var form = document.querySelector(selector);
     if (!form) {
       return;
     }
     form.addEventListener(
       "submit",
       queueOrSubmit(form, function (f) {
-        return queueDrink(f).then(function (id) {
-          return drinkRedirect(f, id);
-        });
-      })
-    );
-  }
-
-  function wireProducerForm() {
-    var form = document.querySelector('form[action="/producers/new"]');
-    if (!form) {
-      return;
-    }
-    form.addEventListener(
-      "submit",
-      queueOrSubmit(form, function (f) {
-        return queueProducer(f).then(function (id) {
-          return producerRedirect(f, id);
+        return queue(f).then(function (id) {
+          return redirect(f, id);
         });
       })
     );
@@ -626,8 +639,8 @@
         idbDb = opened;
         wireCheckinForm();
         wireDeleteForm();
-        wireDrinkForm();
-        wireProducerForm();
+        wireCreateForm('form[action="/drinks/new"]', queueDrink, drinkRedirect);
+        wireCreateForm('form[action="/producers/new"]', queueProducer, producerRedirect);
         fillQueuedDrinkIntoCheckinForm();
         injectQueuedProducers();
         return render();
