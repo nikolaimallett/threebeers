@@ -4,6 +4,7 @@ uvicorn app.main:create_app --factory
 """
 
 import logging
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from app.config import ConfigError, get_settings
 from app.db import make_engine, make_session_factory
 from app.routers import auth
 from app.routers.admin import router as admin_router
+from app.routers.api import router as api_router
 from app.routers.catalog import router as catalog_router
 from app.routers.checkins import router as checkins_router
 from app.routers.search import router as search_router
@@ -79,6 +81,12 @@ def create_app() -> FastAPI:
     # /data volume holds threebeers.db, photos/, snapshot/).
     app.state.photos_dir = Path(settings.db_path).parent / "photos"
     app.state.photos_dir.mkdir(parents=True, exist_ok=True)
+    # The catalog snapshot cache (design.md §5, §7): one prebuilt SQLite file,
+    # rebuilt on request when its watermark trails the database's. The lock
+    # serializes builds so concurrent requests never interleave a write.
+    app.state.snapshot_dir = Path(settings.db_path).parent / "snapshot"
+    app.state.snapshot_dir.mkdir(parents=True, exist_ok=True)
+    app.state.snapshot_lock = threading.Lock()
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
     # Every template can call {{ csrf_token() }} for a fresh hidden form field;
@@ -129,6 +137,18 @@ def create_app() -> FastAPI:
                 set_session_cookie(response, session_id, secure=settings.secure_cookies)
         return response
 
+    @app.middleware("http")
+    async def cross_origin_isolation(request: Request, call_next):
+        """COOP/COEP make the page cross-origin isolated, which SQLite-WASM's
+        OPFS VFS requires: it blocks on Atomics.wait(), and a browser only
+        allows that on an isolated page (design.md §2). Every resource this
+        app loads is same-origin, so require-corp costs nothing — there is no
+        cross-origin subresource to block."""
+        response = await call_next(request)
+        response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        response.headers["Cross-Origin-Embedder-Policy"] = "require-corp"
+        return response
+
     # Error rendering (flows.md: error & edge states): HTML pages get HTML,
     # the JSON API (M3+) keeps machine-readable errors.
     def _is_api(request: Request) -> bool:
@@ -164,4 +184,5 @@ def create_app() -> FastAPI:
     app.include_router(search_router)
     app.include_router(timeline_router)
     app.include_router(users_router)
+    app.include_router(api_router)
     return app

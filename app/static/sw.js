@@ -1,18 +1,35 @@
 /* Service worker (design.md §6): precache the app shell, serve navigations
    stale-while-revalidate, fall back to offline.html when offline and uncached.
-   Bump VERSION whenever the shell changes; activate purges older caches. */
+   Bump VERSION whenever the shell changes; activate moves the visited pages
+   into the new cache before purging older ones. */
 
-const VERSION = "8";
+const VERSION = "17";
 const SHELL = `shell-${VERSION}`;
 const OFFLINE_PAGE = "/static/offline.html";
 
-// The app shell. M3 appends the vendored SQLite-WASM binary here.
+// The app shell (design.md §6): the static assets, the manifest, the icons,
+// the offline.html fallback — and the offline stack itself, so the catalog,
+// the outbox, and the vendored SQLite-WASM build are all on hand the moment
+// the connection drops. The catalog worker and the nested OPFS proxy worker
+// are listed at the exact URLs they are fetched at: cache keys carry the
+// query string, and these are the queries the runtime appends — catalog.js
+// spawns the worker with ?sqlite3.dir= (the build's mechanism for locating
+// the proxy worker inside it), and the build spawns the proxy with
+// ?vfs=opfs.
 const PRECACHE = [
   "/manifest.webmanifest",
   "/static/css/app.css",
   "/static/js/checkin_picker.js",
   "/static/js/pwa.js",
+  "/static/js/offline/idb.js",
+  "/static/js/offline/catalog.js",
+  "/static/js/offline/catalog.worker.js?sqlite3.dir=/static/vendor/sqlite/",
+  "/static/js/offline/offline_sync.js",
+  "/static/js/offline/outbox.js",
   "/static/vendor/htmx.min.js",
+  "/static/vendor/sqlite/sqlite3.js",
+  "/static/vendor/sqlite/sqlite3.wasm",
+  "/static/vendor/sqlite/sqlite3-opfs-async-proxy.js?vfs=opfs",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png",
   "/static/offline.html",
@@ -32,7 +49,18 @@ self.addEventListener("activate", (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((key) => key !== SHELL).map((key) => caches.delete(key)))
+        Promise.all(
+          keys
+            .filter((key) => key !== SHELL)
+            .map((key) =>
+              migratePages(key).then(
+                () => caches.delete(key),
+                // A cache that cannot be read stays for the next attempt
+                // rather than being deleted with its pages.
+                () => undefined
+              )
+            )
+        )
       )
       .then(() => self.clients.claim())
       .then(cacheOpenPages)
@@ -42,12 +70,44 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+// A version bump must not empty the page cache: "recently visited pages open
+// offline" (design.md §6) has to survive updates. The precache is versioned;
+// the visited pages move into the new cache before the old one is deleted.
+// Entries the new precache already holds are left behind — they are freshly
+// installed — so only visited pages cross over.
+function migratePages(oldKey) {
+  const precachePaths = new Set(PRECACHE);
+  return caches.open(oldKey).then((oldCache) =>
+    oldCache.keys().then((requests) =>
+      caches.open(SHELL).then((newCache) =>
+        Promise.all(
+          requests
+            .filter((request) => !precachePaths.has(new URL(request.url).pathname))
+            .map((request) =>
+              oldCache.match(request).then((response) => {
+                if (response) {
+                  return newCache.put(request, response);
+                }
+              })
+            )
+        )
+      )
+    )
+  );
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   const url = new URL(request.url);
 
-  // Never touch writes or the JSON API (design.md §6).
-  if (request.method !== "GET" || url.pathname.startsWith("/api/")) {
+  // The JSON API is never touched (design.md §6): the offline stack owns it.
+  if (url.pathname.startsWith("/api/")) {
+    return;
+  }
+  // A form submission is a write: the page it lands on must be the post-write
+  // one, so handleWrite clears the cached navigations once it succeeds.
+  if (request.method !== "GET") {
+    event.respondWith(handleWrite(request));
     return;
   }
   // Auth pages are never cached (design.md §6).
@@ -61,6 +121,41 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(staleWhileRevalidate(plain(request)));
   }
 });
+
+// A form submission: the write may change any page. Once it succeeds and
+// redirects, clear the cached navigations before the response goes back, so
+// the page the browser lands on is fetched fresh — not the pre-write copy the
+// cache would otherwise serve. A submission that fails validation re-renders
+// its form and leaves the cache untouched.
+function handleWrite(request) {
+  return fetch(request).then(async (response) => {
+    if (!response.redirected) {
+      return response;
+    }
+    try {
+      await invalidatePages();
+    } catch (e) {
+      // The write succeeded; a cache we cannot clear must not fail it.
+    }
+    return Response.redirect(response.url, 303);
+  });
+}
+
+// Drop the cached navigations — everything the precache does not hold — so a
+// write is never masked by a cached page. The precache (the offline stack)
+// stays.
+function invalidatePages() {
+  const precachePaths = new Set(PRECACHE);
+  return caches.open(SHELL).then((cache) =>
+    cache.keys().then((requests) =>
+      Promise.all(
+        requests
+          .filter((request) => !precachePaths.has(new URL(request.url).pathname))
+          .map((request) => cache.delete(request))
+      )
+    )
+  );
+}
 
 // The FetchEvent's request carries mode "navigate", which the fetch/Cache
 // APIs handle differently than the plain requests we write the cache with.
@@ -100,10 +195,15 @@ function staleWhileRevalidate(request) {
       revalidate(request);
       return cached;
     }
-    return fetch(request).then((response) => {
-      store(request, response);
-      return response;
-    });
+    return fetch(request).then(
+      (response) => {
+        store(request, response);
+        return response;
+      },
+      // Offline with nothing cached: the resource simply is not there.
+      // Answer with a failure rather than an unhandled rejection.
+      () => new Response(null, { status: 504 })
+    );
   });
 }
 

@@ -9,6 +9,21 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
   navigator.serviceWorker.register("/sw.js");
 }
 
+// The connection state (design.md §6): a plain bar while the device has no
+// connection, gone the moment it returns. navigator.onLine is the same signal
+// the outbox queues on, so the bar and the queue never disagree.
+const offlineBanner = document.getElementById("offline-banner");
+
+function updateOfflineBanner() {
+  if (offlineBanner) {
+    offlineBanner.hidden = navigator.onLine;
+  }
+}
+
+window.addEventListener("offline", updateOfflineBanner);
+window.addEventListener("online", updateOfflineBanner);
+updateOfflineBanner();
+
 const hint = document.getElementById("install-hint");
 const hintText = document.getElementById("install-hint-text");
 const installButton = document.getElementById("install-hint-install");

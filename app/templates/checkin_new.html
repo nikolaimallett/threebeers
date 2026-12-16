@@ -14,7 +14,7 @@
     <input type="text" name="drink_name" id="drink-search" value="{{ drink_name }}"
            placeholder="Search the catalog" autocomplete="off" autofocus>
     <div id="pick-results"></div>
-    {% if errors.drink %}<span class="error" role="alert">{{ errors.drink }}</span>{% endif %}
+    {% if errors.drink %}<span class="error" id="drink-error" role="alert">{{ errors.drink }}</span>{% endif %}
     {% if create_drink_url %}
     <small>Can't find it? <a href="{{ create_drink_url }}">Create this drink</a></small>
     {% endif %}
@@ -45,5 +45,9 @@
 
   <button type="submit">Log it</button>
 </form>
+<script src="/static/vendor/sqlite/sqlite3.js" defer></script>
+<script src="/static/js/offline/idb.js" defer></script>
+<script src="/static/js/offline/catalog.js" defer></script>
 <script src="/static/js/checkin_picker.js" defer></script>
+<script src="/static/js/offline/offline_sync.js" defer></script>
 {% endblock %}

@@ -1,0 +1,492 @@
+"""JSON API for the PWA's offline features (design.md §5): the catalog
+snapshot and its deltas, plus the idempotent write endpoints the offline
+outbox flushes through.
+
+Same session auth as the HTML pages — every endpoint requires a logged-in
+session and answers 401 (JSON) otherwise. State-changing endpoints carry the
+CSRF token in an ``X-CSRF-Token`` header rather than a form field (design.md
+§10): the client reads the token the page already renders and echoes it back.
+
+Writes are idempotent on client-generated ids: re-posting an existing id is an
+accepted no-op, so a flush that retries after a dropped connection never
+duplicates (design.md §5).
+"""
+
+from datetime import datetime
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse, Response
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from app.catalog import (
+    find_duplicate_drink,
+    find_duplicate_producer,
+    normalize_name,
+    validate_abv,
+    validate_category,
+    validate_kind,
+    validate_name,
+    validate_vintage,
+)
+from app.checkins import (
+    rating_to_stored,
+    remove_checkin_photo_files,
+    soft_delete_checkin,
+    validate_rating,
+)
+from app.db import get_db
+from app.models import Checkin, Drink, Photo, Producer
+from app.photos import PhotoError, process_photo
+from app.security import get_current_user, verify_csrf_token
+from app.snapshot import build_snapshot, current_watermark, snapshot_watermark
+from app.util import to_iso, utcnow_iso
+
+router = APIRouter(prefix="/api")
+
+# Snapshot cache: one file per instance, beside the database on the volume
+# (design.md §7: /data holds threebeers.db, photos/, snapshot/).
+SNAPSHOT_FILENAME = "catalog.db"
+SNAPSHOT_MEDIA_TYPE = "application/x-sqlite3"
+
+
+# --- guards ----------------------------------------------------------------------
+
+
+def _require_user(request: Request, db: Session):
+    """The session-authenticated caller, or 401. Every /api/ endpoint is
+    session-gated (design.md §5)."""
+    user = get_current_user(request, db)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Log in to use the offline API.")
+    return user
+
+
+def _require_csrf(request: Request) -> None:
+    """State-changing API writes are CSRF-protected like form POSTs (design.md
+    §10). The token rides in a header: the client reads the one the page
+    renders and echoes it back."""
+    if not verify_csrf_token(request.headers.get("x-csrf-token", "")):
+        raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
+
+
+async def _json_body(request: Request) -> Any:
+    """The parsed JSON body, or 400 when the request carries none."""
+    try:
+        return await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Expected a JSON body.")
+
+
+def _require_iso_timestamp(raw: str) -> None:
+    """400 unless ``raw`` parses as an ISO 8601 timestamp."""
+    try:
+        datetime.fromisoformat(raw)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="since is not valid ISO 8601.")
+
+
+def _optional_text(body: dict, key: str) -> str | None:
+    """A stripped optional string field, or None when absent/blank/not text —
+    matching how the HTML forms store empty optional fields as NULL."""
+    value = body.get(key)
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
+
+
+def _normalize_timestamp(raw: Any) -> tuple[str | None, str | None]:
+    """A client-supplied timestamp, normalized to the fixed-width UTC ISO
+    form the rest of the app stores (design.md §4), or an error message.
+    Returns (None, None) when the field is absent so the caller can default
+    it — an offline client may omit it and mean "now"."""
+    if raw is None:
+        return None, None
+    if not isinstance(raw, str):
+        return None, "Timestamp must be a string."
+    try:
+        moment = datetime.fromisoformat(raw)
+    except ValueError:
+        return None, "Timestamp is not valid ISO 8601."
+    return to_iso(moment), None
+
+
+# --- snapshot --------------------------------------------------------------------
+
+
+@router.get("/snapshot")
+def get_snapshot(request: Request, db: Session = Depends(get_db)):
+    """The full catalog as a prebuilt SQLite file (design.md §5). Built on
+    demand and cached to the volume; rebuilt when its watermark trails the
+    database's. ``If-None-Match`` against the watermark returns 304."""
+    _require_user(request, db)
+    snapshot_path = request.app.state.snapshot_dir / SNAPSHOT_FILENAME
+
+    with request.app.state.snapshot_lock:
+        watermark = current_watermark(db)
+        built = snapshot_watermark(snapshot_path)
+        if built is None or built < watermark:
+            build_snapshot(db, snapshot_path)
+            built = watermark
+
+    etag = f'"{built}"'
+    if request.headers.get("if-none-match", "").strip() == etag:
+        return Response(status_code=304)
+    return FileResponse(
+        snapshot_path,
+        media_type=SNAPSHOT_MEDIA_TYPE,
+        headers={"ETag": etag, "Cache-Control": "no-cache"},
+    )
+
+
+# --- changes ---------------------------------------------------------------------
+
+
+@router.get("/changes")
+def get_changes(request: Request, since: str = "", db: Session = Depends(get_db)):
+    """The catalog delta since ``since`` (design.md §5): rows created after
+    the watermark, as ``op: "upsert"`` entries. Merged/tombstoned ops arrive
+    with the M4 merge tool; in 0.3.0 only upserts are reachable."""
+    _require_user(request, db)
+    if not since:
+        raise HTTPException(status_code=400, detail="since is required.")
+    _require_iso_timestamp(since)
+
+    drink_rows = db.execute(
+        text(
+            "SELECT id, name, producer_id, category, style, abv, vintage"
+            " FROM drinks WHERE created_at > :since ORDER BY created_at, id"
+        ),
+        {"since": since},
+    )
+    producer_rows = db.execute(
+        text(
+            "SELECT id, name, kind, location FROM producers"
+            " WHERE created_at > :since ORDER BY created_at, id"
+        ),
+        {"since": since},
+    )
+    drinks = [
+        {"op": "upsert", "id": row[0], "name": row[1], "producer_id": row[2],
+         "category": row[3], "style": row[4], "abv": row[5], "vintage": row[6]}
+        for row in drink_rows
+    ]
+    producers = [
+        {"op": "upsert", "id": row[0], "name": row[1], "kind": row[2], "location": row[3]}
+        for row in producer_rows
+    ]
+    # The watermark is read in the same transaction as the rows above, so the
+    # client can advance past exactly what it received.
+    return {"watermark": current_watermark(db), "drinks": drinks, "producers": producers}
+
+
+# --- check-ins -------------------------------------------------------------------
+
+
+@router.post("/checkins")
+async def post_checkins(request: Request, db: Session = Depends(get_db)):
+    """Accept a batch of check-ins (design.md §5). Each item is validated on
+    its own: the response names what was accepted and what was rejected, and
+    a bad item never blocks the good ones."""
+    user = _require_user(request, db)
+    _require_csrf(request)
+    body = await _json_body(request)
+
+    items = body.get("checkins") if isinstance(body, dict) else None
+    if not isinstance(items, list):
+        raise HTTPException(status_code=400, detail='Expected {"checkins": [...]}.')
+
+    accepted: list[str] = []
+    rejected: list[dict] = []
+    for item in items:
+        checkin_id, error = _ingest_checkin(db, user, item)
+        if error is None:
+            accepted.append(checkin_id)
+        else:
+            rejected.append({"id": checkin_id, "error": error})
+    db.commit()
+    return {"accepted": accepted, "rejected": rejected}
+
+
+def _ingest_checkin(db: Session, user, item: Any) -> tuple[str | None, str | None]:
+    """Validate and store one batch item. Returns (id, None) on accept — a
+    re-post of an existing id is an accepted no-op — or (id, error) on
+    reject. The id is whatever the client sent (None when it sent none), so a
+    rejection is always attributable."""
+    if not isinstance(item, dict):
+        return None, "Each check-in must be an object."
+    checkin_id = item.get("id")
+    if not isinstance(checkin_id, str) or not checkin_id:
+        return None, "A check-in needs an id."
+
+    # Idempotent: the id already exists, so this is a retry, not a new row.
+    # Client-generated UUIDv7 ids make a cross-user collision impractical
+    # (design.md §4), so an existing id is accepted regardless of owner.
+    if db.get(Checkin, checkin_id) is not None:
+        return checkin_id, None
+
+    drink = db.get(Drink, item.get("drink_id") or "")
+    if drink is None or drink.active != 1 or drink.merged_into is not None:
+        return checkin_id, "That drink doesn't exist."
+
+    rating_value: int | None = None
+    raw_rating = item.get("rating")
+    if raw_rating is not None:
+        try:
+            rating_float = float(raw_rating)
+        except (TypeError, ValueError):
+            return checkin_id, "Rating must be a number."
+        if (error := validate_rating(rating_float)) is not None:
+            return checkin_id, error
+        rating_value = rating_to_stored(rating_float)
+
+    created_at, error = _normalize_timestamp(item.get("created_at"))
+    if error is not None:
+        return checkin_id, error
+    created_at = created_at or utcnow_iso()
+
+    note = item.get("note")
+    if note is not None and not isinstance(note, str):
+        return checkin_id, "Note must be text."
+    venue = item.get("venue")
+    if venue is not None and not isinstance(venue, str):
+        return checkin_id, "Venue must be text."
+
+    # The batch carries photo ids; the photo rows materialize when their bytes
+    # arrive at POST /api/photos (design.md §5). Validate the ids here so a
+    # malformed batch is caught at ingest, not at upload.
+    photos = item.get("photos")
+    if photos is not None:
+        if not isinstance(photos, list) or any(
+            not isinstance(photo, dict) or not isinstance(photo.get("id"), str) or not photo["id"]
+            for photo in photos
+        ):
+            return checkin_id, "Each photo needs an id."
+
+    db.add(
+        Checkin(
+            id=checkin_id,
+            user_id=user.id,
+            drink_id=drink.id,
+            rating=rating_value,
+            note=note.strip() if isinstance(note, str) else None,
+            venue=venue.strip() if isinstance(venue, str) else None,
+            created_at=created_at,
+            logged_at=utcnow_iso(),
+            deleted=0,
+        )
+    )
+    return checkin_id, None
+
+
+@router.delete("/checkins/{checkin_id}")
+def delete_checkin(request: Request, checkin_id: str, db: Session = Depends(get_db)):
+    """Soft-delete a check-in (design.md §5). Owner only; idempotent — an
+    already-tombstoned check-in is a no-op, so a retried flush is safe."""
+    user = _require_user(request, db)
+    _require_csrf(request)
+    checkin = db.get(Checkin, checkin_id)
+    if checkin is None:
+        raise HTTPException(status_code=404)
+    if checkin.user_id != user.id:
+        raise HTTPException(status_code=403, detail="You can only delete your own check-ins.")
+    if checkin.deleted != 1:
+        photo_paths = soft_delete_checkin(db, checkin)
+        remove_checkin_photo_files(request.app.state.photos_dir, photo_paths)
+    return {"id": checkin.id, "deleted": True}
+
+
+# --- photos ----------------------------------------------------------------------
+
+
+@router.post("/photos")
+async def post_photos(request: Request, db: Session = Depends(get_db)):
+    """Upload one photo for a check-in, referenced by its client-generated id
+    (design.md §5). Idempotent on the photo id: a re-upload is a no-op."""
+    user = _require_user(request, db)
+    _require_csrf(request)
+    form = await request.form()
+
+    checkin_id = form.get("checkin_id", "")
+    photo_id = form.get("photo_id", "")
+    upload = form.get("file")
+    if not isinstance(checkin_id, str) or not checkin_id:
+        raise HTTPException(status_code=400, detail="checkin_id is required.")
+    if not isinstance(photo_id, str) or not photo_id:
+        raise HTTPException(status_code=400, detail="photo_id is required.")
+    if upload is None or not hasattr(upload, "read"):
+        raise HTTPException(status_code=400, detail="A file is required.")
+
+    checkin = db.get(Checkin, checkin_id)
+    if checkin is None or checkin.deleted == 1:
+        raise HTTPException(status_code=404)
+    if checkin.user_id != user.id:
+        raise HTTPException(
+            status_code=403, detail="You can only add photos to your own check-ins."
+        )
+
+    # Idempotent: the photo id already exists, so this is a retry.
+    if db.get(Photo, photo_id) is not None:
+        return {"id": photo_id, "created": False}
+
+    try:
+        processed = process_photo(await upload.read())
+    except PhotoError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    photos_dir = request.app.state.photos_dir
+    directory = photos_dir / checkin.id
+    directory.mkdir(parents=True, exist_ok=True)
+    image_path = directory / f"{photo_id}.jpg"
+    image_path.write_bytes(processed.image_bytes)
+    thumb_path = directory / f"{photo_id}_thumb.jpg"
+    thumb_path.write_bytes(processed.thumb_bytes)
+    db.add(
+        Photo(
+            id=photo_id,
+            checkin_id=checkin.id,
+            path=f"photos/{checkin.id}/{photo_id}.jpg",
+            thumb_path=f"photos/{checkin.id}/{photo_id}_thumb.jpg",
+            width=processed.width,
+            height=processed.height,
+            created_at=utcnow_iso(),
+        )
+    )
+    db.commit()
+    return {"id": photo_id, "created": True}
+
+
+# --- drinks / producers ----------------------------------------------------------
+
+
+@router.post("/drinks")
+async def post_drinks(request: Request, db: Session = Depends(get_db)):
+    """Create a drink from an offline flush, on a client-generated id (design.md
+    §5). Idempotent on the id; a name that duplicates an existing drink under a
+    different id is refused, and the client surfaces the item as stuck."""
+    user = _require_user(request, db)
+    _require_csrf(request)
+    body = await _json_body(request)
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Expected a JSON object.")
+
+    drink_id = body.get("id")
+    if not isinstance(drink_id, str) or not drink_id:
+        raise HTTPException(status_code=422, detail="A drink needs an id.")
+    if db.get(Drink, drink_id) is not None:
+        # Idempotent re-post: the row exists, nothing to do.
+        return {"id": drink_id, "created": False}
+
+    name = body.get("name", "")
+    if (error := validate_name(name) if isinstance(name, str) else "Name is required.") is not None:
+        raise HTTPException(status_code=422, detail=error)
+    category = body.get("category", "")
+    if (error := validate_category(category)) is not None:
+        raise HTTPException(status_code=422, detail=error)
+
+    producer = db.get(Producer, body.get("producer_id") or "")
+    if producer is None or producer.merged_into is not None:
+        raise HTTPException(status_code=422, detail="Pick a producer.")
+
+    abv_value: float | None = None
+    raw_abv = body.get("abv")
+    if raw_abv is not None:
+        try:
+            abv_value = float(raw_abv)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="ABV must be a number.")
+        if (error := validate_abv(abv_value)) is not None:
+            raise HTTPException(status_code=422, detail=error)
+
+    vintage_value: int | None = None
+    raw_vintage = body.get("vintage")
+    if raw_vintage is not None:
+        try:
+            vintage_value = int(raw_vintage)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="Vintage must be a whole number.")
+        if (error := validate_vintage(vintage_value)) is not None:
+            raise HTTPException(status_code=422, detail=error)
+
+    created_at, error = _normalize_timestamp(body.get("created_at"))
+    if error is not None:
+        raise HTTPException(status_code=422, detail=error)
+
+    normalized = normalize_name(name)
+    if find_duplicate_drink(db, producer.id, normalized) is not None:
+        # The centralized dedupe routine (design.md §4): one active drink per
+        # (producer, name_norm). A different id means a genuine duplicate.
+        raise HTTPException(
+            status_code=422,
+            detail="A drink with this name already exists for this producer.",
+        )
+
+    db.add(
+        Drink(
+            id=drink_id,
+            name=name.strip(),
+            name_norm=normalized,
+            producer_id=producer.id,
+            category=category,
+            style=_optional_text(body, "style"),
+            abv=abv_value,
+            vintage=vintage_value,
+            notes=_optional_text(body, "notes"),
+            created_by=user.id,
+            created_at=created_at or utcnow_iso(),
+        )
+    )
+    db.commit()
+    return {"id": drink_id, "created": True}
+
+
+@router.post("/producers")
+async def post_producers(request: Request, db: Session = Depends(get_db)):
+    """Create a producer from an offline flush, on a client-generated id (design.md
+    §5). Idempotent on the id; a duplicate normalized name under a different id
+    is refused."""
+    user = _require_user(request, db)
+    _require_csrf(request)
+    body = await _json_body(request)
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Expected a JSON object.")
+
+    producer_id = body.get("id")
+    if not isinstance(producer_id, str) or not producer_id:
+        raise HTTPException(status_code=422, detail="A producer needs an id.")
+    if db.get(Producer, producer_id) is not None:
+        return {"id": producer_id, "created": False}
+
+    name = body.get("name", "")
+    if (error := validate_name(name) if isinstance(name, str) else "Name is required.") is not None:
+        raise HTTPException(status_code=422, detail=error)
+    kind = body.get("kind", "")
+    if (error := validate_kind(kind)) is not None:
+        raise HTTPException(status_code=422, detail=error)
+
+    created_at, error = _normalize_timestamp(body.get("created_at"))
+    if error is not None:
+        raise HTTPException(status_code=422, detail=error)
+
+    normalized = normalize_name(name)
+    if find_duplicate_producer(db, normalized) is not None:
+        raise HTTPException(
+            status_code=422,
+            detail="A producer with this name already exists.",
+        )
+
+    db.add(
+        Producer(
+            id=producer_id,
+            name=name.strip(),
+            name_norm=normalized,
+            kind=kind,
+            location=_optional_text(body, "location"),
+            notes=_optional_text(body, "notes"),
+            created_by=user.id,
+            created_at=created_at or utcnow_iso(),
+        )
+    )
+    db.commit()
+    return {"id": producer_id, "created": True}

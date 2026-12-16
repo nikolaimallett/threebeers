@@ -43,6 +43,13 @@ without connectivity to the server.
 ### Client
 
 - SQLite-WASM (official sqlite.org wasm build, vendored) for the offline catalog and search (FTS5).
+  Pinned to **3.55.0** in `app/static/vendor/sqlite/` — `sqlite3.js`, `sqlite3.wasm`, and
+  `sqlite3-opfs-async-proxy.js`, the async-OPFS proxy the build spawns as a nested worker (the build's
+  FTS5 is compiled in; the snapshot builder skips the FTS tables and search falls back to LIKE only if a
+  future build lacks it). Its OPFS VFS refuses to install on the main thread and blocks on
+  `Atomics.wait()`, which a browser allows only on a cross-origin-isolated page — so the engine runs in
+  a dedicated Web Worker (`app/static/js/offline/catalog.worker.js`), and every response carries
+  COOP/COEP headers (the worker inherits them) — see §6.
 - Vanilla JS otherwise: service worker, offline outbox, snapshot handling, HTMX/Alpine glue. Keep
   custom JS files small and single purpose. IndexedDB access uses `idb` (a tiny vendored wrapper) —
   recorded here so it's a dependency decision, not a surprise.
@@ -64,7 +71,8 @@ without connectivity to the server.
   navigations, so recently visited pages open offline.
 - Three pieces of state live client-side:
   1. `catalog.db`: a SQLite database (built server-side, downloaded via the snapshot API) containing
-     the drink catalog with FTS5 search indexes, queried through SQLite-WASM in the browser.
+     the drink catalog with FTS5 search indexes, queried through SQLite-WASM running in a Web
+     Worker in the browser.
   2. `outbox`: check-ins (with photo bytes) and deletes queued while offline, in IndexedDB.
   3. `meta`: snapshot watermark and sync state, in IndexedDB.
 - The server is the source of truth. The client never resolves conflicts; append-only events with
@@ -247,26 +255,42 @@ account.**
 
 ### JSON API (used by the PWA offline features; same session auth)
 
+Every endpoint requires a logged-in session and answers JSON `401` otherwise. State-changing
+endpoints also verify a CSRF token carried in an `X-CSRF-Token` header — the client reads the token
+the page already renders and echoes it back; missing or invalid is `400`. All writes are idempotent
+on client-generated ids: re-posting an existing id is an accepted no-op, so a flush that retries
+after a dropped connection never duplicates.
+
 - `GET /api/snapshot` — full catalog snapshot as a prebuilt SQLite database file, generated on demand
-  and cached to the volume. Schema: `drinks`, `producers` tables with live rows only — merged rows are
-  excluded and any reference to one resolves to the surviving row (drinks: `active = 1`; producers have
-  no `active` column, so live = `merged_into IS NULL`) — plus FTS5 virtual tables over (drink name,
-  producer name, style) and (producer name).
-  Served with `ETag`; `If-None-Match` returns 304. Target < 10 MB gzipped for 100k drinks.
-- `GET /api/changes?since=<iso8601>` — JSON delta of rows created, updated, merged, or tombstoned
-  since `since`: `{ "watermark": ..., "drinks": [...], "producers": [...] }` where each entry carries
-  an `op: "upsert" | "tombstone"`. The client applies these to its local SQLite copy (upserts by id;
-  tombstones set active = 0 and remove from FTS).
+  and cached to the volume (`snapshot/catalog.db`). Schema: `drinks`, `producers` tables with live
+  rows only — merged rows are excluded and any reference to one resolves to the surviving row (drinks:
+  `active = 1`; producers have no `active` column, so live = `merged_into IS NULL`) — plus FTS5
+  virtual tables over (drink name, producer name, style) and (producer name), and a `meta` table. The
+  FTS tables are omitted when this SQLite build lacks FTS5 and the client falls back to the LIKE
+  search. Served with `ETag` (the watermark); `If-None-Match` returns `304`. A snapshot whose
+  watermark trails the database's newest `created_at` is stale and rebuilt on request. Target < 10 MB
+  gzipped for 100k drinks.
+- `GET /api/changes?since=<iso8601>` — JSON delta of rows created since `since`:
+  `{ "watermark": ..., "drinks": [...], "producers": [...] }`, each entry carrying an
+  `op: "upsert"`. The client applies these to its local SQLite copy (upserts by id). The
+  `merged`/`tombstone` ops arrive with the M4 merge tool; in 0.3.0 only `upsert` is reachable.
+  `since` is required — missing or not ISO 8601 is `400`.
 - `POST /api/checkins` — accepts a batch:
-  `{ "checkins": [ {id, drink_id, rating, note, venue, created_at, photos: [{id, ...}] } ] }`.
-  `rating` is a 0–5 float in 0.5 increments; the server stores it doubled as an integer half-step.
-  Response: `{ "accepted": [ids], "rejected": [ {id, error} ] }`. Idempotent: re-posting an existing
-  id is an `accepted` no-op.
-- `POST /api/photos` — multipart upload (check-in id + file), referenced by client-generated photo id.
+  `{ "checkins": [ {id, drink_id, rating, note, venue, created_at, photos: [{id}] } ] }`. `rating` is
+  a 0–5 float in 0.5 increments; the server stores it doubled as an integer half-step. `created_at`
+  is optional (defaults to now). The `photos` ids are validated at ingest, but the photo rows
+  materialize when their bytes arrive at `POST /api/photos`. Response:
+  `{ "accepted": [ids], "rejected": [ {id, error} ] }` — each item is validated on its own, so a bad
+  item never blocks a good one.
+- `POST /api/photos` — multipart upload (`checkin_id`, `photo_id`, `file`), referenced by a
+  client-generated photo id; idempotent on the photo id. The check-in must exist and belong to the
+  caller.
 - `POST /api/drinks`, `POST /api/producers` — same idempotent contract as check-ins (client-generated
-  ids), used when offline-created rows flush.
+  ids), used when offline-created rows flush. A name that duplicates an existing row under a
+  different id is refused (`422`); the client surfaces the item as stuck rather than dropping it.
 - `DELETE /api/checkins/{id}` — soft delete (sets tombstone), also queued in the outbox when offline;
   represented in batches as `{id, deleted: true}`. Photo files and rows are removed on delete.
+  Owner-only; idempotent.
 - `GET /api/barcode/{code}` — M5: server-side proxy that queries the external source, caches, and
   returns the result. Cleaner than client-side (CORS, rate limits, key hygiene). Sends only the
   barcode string off-instance — no user-identifying data.
@@ -287,6 +311,10 @@ account.**
   vendored SQLite-WASM binary, and a small `offline.html` fallback).
 - Navigations: stale-while-revalidate — serve cached copy if present, always revalidate in background.
   This gives "recently visited pages open offline" for free.
+- A version bump moves the visited pages into the new cache before older caches are deleted — only
+  the precache is versioned — so the guarantee above holds across releases.
+- A successful form submission clears the cached navigations before its redirect is answered, so the
+  page you land on is never the pre-write copy.
 - A cached navigation is dropped when its background revalidation comes back bounced to login, so a
   logged-out browser stops serving the previous session's pages.
 - Never cache: `/api/*` POSTs, the login and signup pages. The snapshot GET may be cached by the SW
@@ -295,13 +323,22 @@ account.**
 ### Client storage (IndexedDB via the `idb` library; SQLite-WASM uses its own OPFS-backed database
 file, not IndexedDB)
 
-- `catalog.db` — SQLite-WASM database in OPFS: `drinks`, `producers`, FTS5 index. Search = FTS5
-  queries against the local copy, with a category filter. Falls back to simple normalized-substring
-  LIKE only if FTS fails to initialize.
-- `outbox` — queued check-ins and deletes:
-  `{ id, op: 'checkin'|'delete', payload, created_at, status: 'pending'|'sent'|'stuck', last_error }`
+- `catalog.db` — SQLite-WASM database in OPFS: `drinks`, `producers`, FTS5 index. The OPFS VFS
+  refuses to install on the main thread, so the engine runs in a dedicated Web Worker
+  (`catalog.worker.js`); the main-thread `catalog.js` orchestrates the refresh and proxies every
+  SQLite operation over postMessage (search/inserts are asynchronous, `isReady()` is not). The VFS
+  runs its async side in a second, nested worker (the vendored `sqlite3-opfs-async-proxy.js`):
+  `catalog.js` spawns its worker with `?sqlite3.dir=` so the build locates the proxy beside itself,
+  and the precache holds both URLs with their queries — cache keys carry the query string. Search =
+  FTS5 queries against the local copy, with a category filter. The snapshot holds live rows only, so
+  its tables carry no active/merged or normalized-name columns; the LIKE fallback (used only if FTS
+  fails to initialize) is therefore a plain case-insensitive substring of the name.
+- `outbox` — queued check-ins, deletes, and offline-created drinks/producers:
+  `{ id, op: 'checkin'|'delete'|'drink'|'producer', payload, created_at, status: 'pending'|'sent'|'stuck', last_error }`
   (IndexedDB). **Photo bytes are held in IndexedDB alongside the queued check-in**; on reconnect the
-  check-in flushes first, then its photos upload by id (`POST /api/photos`).
+  check-in flushes first, then its photos upload by id (`POST /api/photos`). An offline-created drink
+  or producer flushes through `POST /api/drinks` / `POST /api/producers` on its client-generated id
+  before any check-in that points at it.
 - `meta` — snapshot watermark + ETag (IndexedDB).
 
 ### Client behavior
@@ -312,8 +349,9 @@ file, not IndexedDB)
 - Search bar on the check-in flow searches the local catalog (FTS5) first, then (if online) the
   server; results merge, local wins on id.
 - **Offline-created drinks/producers are inserted into the local catalog on creation** so they are
-  searchable offline right away (not just after a round-trip); the later sync reconciles by the same
-  client-generated id (an upsert, no conflict).
+  searchable offline right away (not just after a round-trip); the queued record is saved first and
+  the insert is best-effort. The later sync reconciles by the same client-generated id (an upsert,
+  no conflict).
 - Snapshot refresh: on app load when online, `GET /api/snapshot` with `If-None-Match`; on 304, then
   `GET /api/changes?since=<watermark>` and apply deltas to the local DB. On first run or corruption:
   full snapshot download. Re-download the full snapshot only on integrity failure, not on every
@@ -325,8 +363,11 @@ file, not IndexedDB)
 
 - PWA must be installed to Home Screen for reliable storage; show a one-time install hint on iOS (no
   `beforeinstallprompt` there).
-- Use the single-threaded SQLite-WASM build (no SharedArrayBuffer), so no COOP/COEP headers are
-  required at all.
+- Use the single-threaded SQLite-WASM build. Its OPFS VFS refuses the main thread outright and
+  still blocks on `Atomics.wait()`, which a browser allows only on a cross-origin-isolated page
+  (a dedicated worker inherits the page's isolation), so every response carries
+  `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. Every
+  resource the app loads is same-origin, so `require-corp` blocks nothing.
 - No Background Sync API reliance; the flush-on-open pattern above is the mechanism.
 
 ## 7. Deployment
@@ -353,8 +394,9 @@ Single Dockerfile (python:3.12-slim base):
     infer the public scheme on its own. Unset → a startup warning; plain-HTTP local
     development needs nothing.
   - `THREEBEERS_ALLOW_SIGNUP` (optional) — signup is open by default; set this only to close signup.
-- The snapshot is rebuilt lazily when stale (older than N writes or on request if missing); building
-  it is a plain SQL export, no background workers needed.
+- The snapshot is rebuilt lazily when stale — its watermark (the newest catalog `created_at` it
+  contains) trails the database's — or on request when missing or unreadable; building it is a plain
+  SQL export, no background workers needed.
 
 docker-compose.yml: one service (the app), one named volume (`threebeers-data`, fixed name), published
 on localhost only. TLS termination is left to the operator: the README carries a Caddy example instead

@@ -137,6 +137,21 @@ button {
   display: none;
 }
 
+/* Offline banner (design.md §6): shown while the device has no connection —
+   the same signal the outbox queues on. A state, not an error: no alarm
+   colour, and gone the moment the connection returns. */
+.offline-banner {
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.3);
+  background: rgba(146, 64, 14, 0.12);
+  text-align: center;
+  font-size: 0.875rem;
+}
+
+.offline-banner[hidden] {
+  display: none;
+}
+
 .inline {
   display: inline;
 }
@@ -262,4 +277,19 @@ button {
 .lightbox img {
   max-width: 100%;
   max-height: 100%;
+}
+
+/* Offline outbox status (design.md §6). Queued is a pending state; stuck is
+   surfaced for the user, never a hidden log. */
+.offline-queued {
+  opacity: 0.75;
+}
+
+.offline-stuck {
+  color: #c62828;
+  margin-bottom: 0.25rem;
+}
+
+#offline-status ul {
+  margin-top: 0;
 }
