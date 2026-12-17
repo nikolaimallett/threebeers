@@ -300,6 +300,38 @@ function upsertProducer(handle, producer, hasFts) {
   }
 }
 
+// The delta carries a drink's tags as {id, name} objects (design.md §5); an
+// offline creation's payload carries bare names the server resolves on flush.
+// Only the {id, name} shape can maintain the local drink_tags join, so the
+// bare-names shape is left to the delta that follows the flush.
+function setDrinkTags(handle, drink) {
+  var tags = drink.tags;
+  if (!tags || !tags.length) {
+    return;
+  }
+  var first = tags[0];
+  if (!first || typeof first !== "object" || !first.id) {
+    return;
+  }
+  tags.forEach(function (tag) {
+    handle.exec({
+      sql: "INSERT OR REPLACE INTO tags (id, name) VALUES (:id, :name)",
+      bind: { ":id": tag.id, ":name": tag.name },
+    });
+  });
+  handle.exec({
+    sql: "DELETE FROM drink_tags WHERE drink_id = :id",
+    bind: { ":id": drink.id },
+  });
+  tags.forEach(function (tag) {
+    handle.exec({
+      sql: "INSERT OR IGNORE INTO drink_tags (drink_id, tag_id)" +
+           " VALUES (:drink_id, :tag_id)",
+      bind: { ":drink_id": drink.id, ":tag_id": tag.id },
+    });
+  });
+}
+
 function upsertDrink(handle, drink, hasFts) {
   handle.exec({
     sql: "INSERT OR REPLACE INTO drinks (id, name, producer_id, category," +
@@ -315,6 +347,7 @@ function upsertDrink(handle, drink, hasFts) {
       ":vintage": drink.vintage,
     },
   });
+  setDrinkTags(handle, drink);
   if (hasFts === undefined) {
     hasFts = catalogHasFts(handle);
   }

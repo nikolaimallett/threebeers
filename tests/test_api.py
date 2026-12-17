@@ -195,6 +195,57 @@ def test_changes_since_normalizes_a_z_suffix(authed, producer):
     assert any(entry["name"] == "Zed Beer" for entry in body["drinks"])
 
 
+def test_changes_drinks_carry_tags(authed, producer):
+    # Tags ride the drink upsert (design.md §5), so a tag edit propagates to
+    # the local catalog: each tag is {id, name}.
+    client, token = authed
+    drink_id = new_id()
+    client.post(
+        "/api/drinks",
+        json={
+            "id": drink_id,
+            "name": "Tagged Beer",
+            "producer_id": producer.id,
+            "category": "beer",
+            "tags": ["Semisweet"],
+        },
+        headers={"X-CSRF-Token": token},
+    )
+    body = client.get(
+        "/api/changes", params={"since": "2000-01-01T00:00:00.000000+00:00"}
+    ).json()
+    entry = next(entry for entry in body["drinks"] if entry["id"] == drink_id)
+    assert [tag["name"] for tag in entry["tags"]] == ["Semisweet"]
+    assert entry["tags"][0]["id"]
+
+
+def test_changes_includes_an_edited_row(authed, producer, db):
+    # An edit stamps updated_at with no row created; the delta surfaces it via
+    # the updated_at path even when its created_at predates since (design.md §5).
+    client, token = authed
+    client.post(
+        "/api/drinks",
+        json={
+            "id": new_id(),
+            "name": "Old Beer",
+            "producer_id": producer.id,
+            "category": "beer",
+            "created_at": "2020-01-01T00:00:00.000000+00:00",
+        },
+        headers={"X-CSRF-Token": token},
+    )
+    db.rollback()
+    row = db.scalar(select(Drink).where(Drink.name == "Old Beer"))
+    row.updated_at = "2022-01-01T00:00:00.000000+00:00"
+    db.commit()
+    # since sits between the drink's created_at (2020) and updated_at (2022):
+    # only the updated_at path can bring it back.
+    body = client.get(
+        "/api/changes", params={"since": "2021-01-01T00:00:00.000000+00:00"}
+    ).json()
+    assert any(entry["name"] == "Old Beer" for entry in body["drinks"])
+
+
 # --- check-in batch ---------------------------------------------------------------
 
 

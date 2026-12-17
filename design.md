@@ -272,21 +272,23 @@ on client-generated ids: re-posting an existing id is an accepted no-op, so a fl
 after a dropped connection never duplicates.
 
 - `GET /api/snapshot` — full catalog snapshot as a prebuilt SQLite database file, generated on demand
-  and cached to the volume (`snapshot/catalog.db`). Schema: `drinks`, `producers`, and `tags` tables
-  with live rows only — merged rows are excluded and any reference to one resolves to the surviving
-  row (drinks: `active = 1`; producers have no `active` column, so live = `merged_into IS NULL`; tags
-  have neither, so every row is live) — plus FTS5
+  and cached to the volume (`snapshot/catalog.db`). Schema: `drinks`, `producers`, `tags`, and
+  `drink_tags` tables with live rows only — merged rows are excluded and any reference to one
+  resolves to the surviving row (drinks: `active = 1`; producers have no `active` column, so live =
+  `merged_into IS NULL`; tags have neither, so every row is live; `drink_tags` ships only for live
+  drinks) — plus FTS5
   virtual tables over (drink name, producer name, style) and (producer name), and a `meta` table. The
   FTS tables are omitted when this SQLite build lacks FTS5 and the client falls back to the LIKE
   search. Served with `ETag` (the watermark); `If-None-Match` returns `304`. A snapshot whose
   watermark trails the database's newest `created_at`/`updated_at` is stale and rebuilt on request,
   and so is one carrying an older schema version (a snapshot cached by an earlier release). Target
   < 10 MB gzipped for 100k drinks.
-- `GET /api/changes?since=<iso8601>` — JSON delta of rows created since `since`:
+- `GET /api/changes?since=<iso8601>` — JSON delta of rows created or edited since `since`:
   `{ "watermark": ..., "drinks": [...], "producers": [...] }`, each entry carrying an
-  `op: "upsert"`. The client applies these to its local SQLite copy (upserts by id). The
-  `merged`/`tombstone` ops arrive with the M4 merge tool; in 0.3.0 only `upsert` is reachable.
-  `since` is required — missing or not ISO 8601 is `400`.
+  `op: "upsert"`. An edit stamps `updated_at`, so it rides the delta too; drink entries carry
+  `tags` (a list of `{id, name}`) so a tag edit propagates as well. The client applies these to
+  its local SQLite copy (upserts by id). The `merged`/`tombstone` ops arrive with the M4 merge
+  tool; only `upsert` is reachable today. `since` is required — missing or not ISO 8601 is `400`.
 - `POST /api/checkins` — accepts a batch:
   `{ "checkins": [ {id, drink_id, rating, note, venue, created_at} ] }`. `rating` is
   a 0–5 float in 0.5 increments; the server stores it doubled as an integer half-step. `created_at`
@@ -332,7 +334,8 @@ after a dropped connection never duplicates.
 ### Client storage (IndexedDB via the `idb` library; SQLite-WASM uses its own OPFS-backed database
 file, not IndexedDB)
 
-- `catalog.db` — SQLite-WASM database in OPFS: `drinks`, `producers`, `tags`, FTS5 index. The OPFS VFS
+- `catalog.db` — SQLite-WASM database in OPFS: `drinks`, `producers`, `tags`, `drink_tags`, FTS5
+  index. The OPFS VFS
   refuses to install on the main thread, so the engine runs in a dedicated Web Worker
   (`catalog.worker.js`); the main-thread `catalog.js` orchestrates the refresh and proxies every
   SQLite operation over postMessage (search/inserts are asynchronous, `isReady()` is not). The VFS

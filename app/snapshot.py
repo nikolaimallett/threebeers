@@ -11,7 +11,8 @@ Raw SQL lives here and in the Alembic migrations only (design.md §10).
 
 The schema carries a version: a snapshot cached by an older release is stale
 by definition and rebuilt on request, even when its watermark has not moved
-(design.md §5, §7). v1: drinks + producers (+ FTS). v2: adds tags.
+(design.md §5, §7). v1: drinks + producers (+ FTS). v2: adds tags. v3: adds
+drink_tags, so a drink's tags travel with it and a tag edit propagates.
 """
 
 import os
@@ -23,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.util import utcnow_iso
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 
 # The snapshot schema mirrors the columns the offline catalog needs: the live
 # catalog rows plus the FTS5 indexes the local search runs against. Internal
@@ -47,6 +48,11 @@ CREATE TABLE drinks (
 CREATE TABLE tags (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL
+);
+CREATE TABLE drink_tags (
+  drink_id TEXT NOT NULL REFERENCES drinks(id),
+  tag_id TEXT NOT NULL REFERENCES tags(id),
+  PRIMARY KEY (drink_id, tag_id)
 );
 CREATE TABLE meta (
   key TEXT PRIMARY KEY,
@@ -84,6 +90,15 @@ _LIVE_TAGS = """
 SELECT id, name
 FROM tags
 ORDER BY id
+"""
+
+# The drink <-> tag join travels with the drinks it points at: only live
+# drinks' rows (a merged drink's tags belong to its survivor).
+_LIVE_DRINK_TAGS = """
+SELECT dt.drink_id, dt.tag_id
+FROM drink_tags dt
+JOIN drinks d ON d.id = dt.drink_id
+WHERE d.active = 1 AND d.merged_into IS NULL
 """
 
 # The FTS rows join the producer name onto each drink, matching the server's
@@ -195,6 +210,11 @@ def build_snapshot(db: Session, snapshot_path: Path) -> str:
         connection.executemany(
             "INSERT INTO tags (id, name) VALUES (?, ?)",
             tags,
+        )
+        drink_tags = db.execute(text(_LIVE_DRINK_TAGS)).all()
+        connection.executemany(
+            "INSERT INTO drink_tags (drink_id, tag_id) VALUES (?, ?)",
+            drink_tags,
         )
         if use_fts:
             connection.executemany(

@@ -17,7 +17,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
 from app.catalog import (
@@ -164,9 +164,10 @@ def get_snapshot(request: Request, db: Session = Depends(get_db)):
 
 @router.get("/changes")
 def get_changes(request: Request, since: str = "", db: Session = Depends(get_db)):
-    """The catalog delta since ``since`` (design.md §5): rows created after
-    the watermark, as ``op: "upsert"`` entries. Merged/tombstoned ops arrive
-    with the M4 merge tool; in 0.3.0 only upserts are reachable."""
+    """The catalog delta since ``since`` (design.md §5): rows created or edited
+    after the watermark, as ``op: "upsert"`` entries — an edit stamps
+    ``updated_at``, so it rides the delta too. Merged/tombstoned ops arrive
+    with the M4 merge tool; upserts are the only op reachable today."""
     _require_user(request, db)
     if not since:
         raise HTTPException(status_code=400, detail="since is required.")
@@ -178,20 +179,27 @@ def get_changes(request: Request, since: str = "", db: Session = Depends(get_db)
     drink_rows = db.execute(
         text(
             "SELECT id, name, producer_id, category, style, abv, vintage"
-            " FROM drinks WHERE created_at > :since ORDER BY created_at, id"
+            " FROM drinks WHERE created_at > :since OR updated_at > :since"
+            " ORDER BY created_at, id"
         ),
         {"since": since},
-    )
+    ).all()
     producer_rows = db.execute(
         text(
             "SELECT id, name, kind, location FROM producers"
-            " WHERE created_at > :since ORDER BY created_at, id"
+            " WHERE created_at > :since OR updated_at > :since"
+            " ORDER BY created_at, id"
         ),
         {"since": since},
-    )
+    ).all()
+
+    # Tags ride the drink upserts (design.md §5): a tag edit propagates to the
+    # local catalog, which keeps the drink_tags join.
+    tags_by_drink = _tags_by_drink(db, [row[0] for row in drink_rows])
     drinks = [
         {"op": "upsert", "id": row[0], "name": row[1], "producer_id": row[2],
-         "category": row[3], "style": row[4], "abv": row[5], "vintage": row[6]}
+         "category": row[3], "style": row[4], "abv": row[5], "vintage": row[6],
+         "tags": tags_by_drink.get(row[0], [])}
         for row in drink_rows
     ]
     producers = [
@@ -201,6 +209,25 @@ def get_changes(request: Request, since: str = "", db: Session = Depends(get_db)
     # The watermark is read in the same transaction as the rows above, so the
     # client can advance past exactly what it received.
     return {"watermark": current_watermark(db), "drinks": drinks, "producers": producers}
+
+
+def _tags_by_drink(db: Session, drink_ids: list[str]) -> dict[str, list[dict]]:
+    """Each drink's tags as {id, name} objects, keyed by drink id — one batched
+    query, so a delta's drinks fetch their tags together, not one per drink."""
+    if not drink_ids:
+        return {}
+    rows = db.execute(
+        text(
+            "SELECT dt.drink_id, t.id, t.name FROM drink_tags dt"
+            " JOIN tags t ON t.id = dt.tag_id"
+            " WHERE dt.drink_id IN :drink_ids"
+        ).bindparams(bindparam("drink_ids", expanding=True)),
+        {"drink_ids": drink_ids},
+    )
+    tags: dict[str, list[dict]] = {}
+    for drink_id, tag_id, tag_name in rows:
+        tags.setdefault(drink_id, []).append({"id": tag_id, "name": tag_name})
+    return tags
 
 
 # --- check-ins -------------------------------------------------------------------
