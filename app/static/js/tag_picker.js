@@ -24,9 +24,15 @@
 
   // The local catalog answers through the worker, online or not; it is absent
   // on a first run before any snapshot has arrived, and a failed search must
-  // not take the typeahead down with it.
+  // not take the typeahead down with it. A half-updated shell can carry an old
+  // catalog.js without this picker's method — the guard checks the method
+  // itself, so a missing one means no local rows, not a dead search.
   function localSearch(query) {
-    if (!window.catalog || !window.catalog.isReady()) {
+    if (
+      !window.catalog ||
+      typeof window.catalog.searchTags !== "function" ||
+      !window.catalog.isReady()
+    ) {
       return Promise.resolve([]);
     }
     return window.catalog.searchTags(query).catch(function () {
