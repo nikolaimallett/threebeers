@@ -1,15 +1,15 @@
 {% extends "base.html" %}
 
-{% block title %}Add a drink — threebeers{% endblock %}
+{% block title %}{% if editing %}Edit {{ editing.name }}{% else %}Add a drink{% endif %} — threebeers{% endblock %}
 
 {% block content %}
-<h1>Add a drink</h1>
+<h1>{% if editing %}Edit {{ editing.name }}{% else %}Add a drink{% endif %}</h1>
 
 {% if duplicate %}
 <p>This already exists — <a href="/checkins/new?drink_id={{ duplicate.id }}">use it instead?</a></p>
 {% endif %}
 
-<form class="stack" method="post" action="/drinks/new">
+<form class="stack" method="post" action="{% if editing %}/drinks/{{ editing.id }}/edit{% else %}/drinks/new{% endif %}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   {% if return_to %}<input type="hidden" name="return_to" value="{{ return_to }}">{% endif %}
 
@@ -21,12 +21,16 @@
 
   <label class="field">
     <span>Producer</span>
+    {% if editing %}
+    <span>{{ producer_name }}</span>
+    {% else %}
     <input type="hidden" name="producer_id" id="producer-id" value="{{ producer_id }}">
     <input type="text" name="producer_name" id="producer-search" value="{{ producer_name }}"
            placeholder="Search the catalog" autocomplete="off">
     <div id="producer-pick-results"></div>
     {% if errors.producer %}<span class="error" id="producer-error" role="alert">{{ errors.producer }}</span>{% endif %}
     <small>Can't find yours? <a href="/producers/new?return_to=/drinks/new">Create a new producer</a></small>
+    {% endif %}
   </label>
 
   <label class="field">
@@ -69,7 +73,7 @@
     <textarea name="notes" rows="3">{{ notes }}</textarea>
   </label>
 
-  <button type="submit">Create drink</button>
+  <button type="submit">{% if editing %}Save changes{% else %}Create drink{% endif %}</button>
 </form>
 <script src="/static/js/offline/idb.js" defer></script>
 <script src="/static/js/offline/catalog.js" defer></script>

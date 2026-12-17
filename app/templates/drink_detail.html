@@ -51,5 +51,8 @@
 <p><a href="/login?next=/drinks/{{ drink.name|slug }}">Log in</a> to see check-ins.</p>
 {% endif %}
 
-<p><a href="/checkins/new?drink_id={{ drink.id }}">Log a drink</a></p>
+<p>
+  <a href="/checkins/new?drink_id={{ drink.id }}">Log a drink</a>
+  {% if user %}· <a href="/drinks/{{ drink.id }}/edit">Edit</a>{% endif %}
+</p>
 {% endblock %}

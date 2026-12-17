@@ -1041,3 +1041,253 @@ def test_producer_detail_lists_drinks(signed_up_client, db, create_producer):
     assert "Test Beer" in page.text
     assert "beer" in page.text
     assert "Pale Ale" in page.text
+
+
+# --- editing ----------------------------------------------------------------------
+
+
+def test_producer_edit_form_requires_login(client, producer):
+    response = client.get(f"/producers/{producer.id}/edit", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == f"/login?next=/producers/{producer.id}/edit"
+
+
+def test_producer_edit_form_renders_prefilled(signed_up_client, producer):
+    response = signed_up_client.get(f"/producers/{producer.id}/edit")
+    assert response.status_code == 200
+    assert f'value="{producer.name}"' in response.text
+    assert f'action="/producers/{producer.id}/edit"' in response.text
+    assert "Save changes" in response.text
+    assert 'value="brewery" selected' in response.text  # the kind pre-picked
+
+
+def test_producer_edit_happy(signed_up_client, db, producer, extract_csrf):
+    html = signed_up_client.get(f"/producers/{producer.id}/edit").text
+    response = signed_up_client.post(
+        f"/producers/{producer.id}/edit",
+        data={
+            "name": "  Renamed Brewery!  ",
+            "kind": "winery",
+            "location": "  Portland, OR  ",
+            "notes": "",
+            "csrf_token": extract_csrf(html),
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == f"/producers/{producer.id}"
+    db.expire_all()
+    row = db.get(Producer, producer.id)
+    assert row.name == "Renamed Brewery!"
+    assert row.name_norm == "renamed brewery"
+    assert row.kind == "winery"
+    assert row.location == "Portland, OR"
+    assert row.updated_at is not None  # the edit is stamped
+
+
+def test_producer_edit_rename_to_own_name_is_not_a_collision(
+    signed_up_client, db, producer, extract_csrf
+):
+    # A rename to a different case/punctuation of its OWN name is not a
+    # collision with itself: the dedupe re-check excludes the row being edited.
+    html = signed_up_client.get(f"/producers/{producer.id}/edit").text
+    response = signed_up_client.post(
+        f"/producers/{producer.id}/edit",
+        data={"name": "test BREWERY!", "kind": "brewery", "csrf_token": extract_csrf(html)},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    db.expire_all()
+    row = db.get(Producer, producer.id)
+    assert row.name == "test BREWERY!"
+    assert row.name_norm == "test brewery"
+
+
+def test_producer_edit_rename_collision(
+    signed_up_client, db, producer, create_producer, extract_csrf
+):
+    create_producer(name="Other Brewery")
+    html = signed_up_client.get(f"/producers/{producer.id}/edit").text
+    response = signed_up_client.post(
+        f"/producers/{producer.id}/edit",
+        data={"name": "Other Brewery", "kind": "brewery", "csrf_token": extract_csrf(html)},
+    )
+    assert response.status_code == 200
+    assert "A producer with this name already exists." in response.text
+    db.expire_all()
+    assert db.get(Producer, producer.id).name == "Test Brewery"  # unchanged
+
+
+def test_producer_edit_refuses_merged(
+    signed_up_client, db, producer, create_producer, extract_csrf
+):
+    survivor = create_producer(name="Survivor Brewery")
+    producer.merged_into = survivor.id
+    db.commit()
+    assert signed_up_client.get(f"/producers/{producer.id}/edit").status_code == 409
+    token = extract_csrf(signed_up_client.get("/producers/new").text)
+    response = signed_up_client.post(
+        f"/producers/{producer.id}/edit",
+        data={"name": "X", "kind": "brewery", "csrf_token": token},
+    )
+    assert response.status_code == 409
+
+
+def test_producer_edit_csrf_failure(signed_up_client, producer):
+    response = signed_up_client.post(
+        f"/producers/{producer.id}/edit", data={"name": "X", "kind": "brewery"}
+    )
+    assert response.status_code == 400
+
+
+def test_producer_edit_404(signed_up_client):
+    assert signed_up_client.get("/producers/no-such-id/edit").status_code == 404
+
+
+def test_producer_detail_offers_edit_when_logged_in(signed_up_client, producer):
+    page = signed_up_client.get(f"/producers/{producer.id}")
+    assert f"/producers/{producer.id}/edit" in page.text
+
+
+def test_drink_edit_form_renders_prefilled(signed_up_client, drink):
+    response = signed_up_client.get(f"/drinks/{drink.id}/edit")
+    assert response.status_code == 200
+    assert f'value="{drink.name}"' in response.text
+    assert f'action="/drinks/{drink.id}/edit"' in response.text
+    assert "Save changes" in response.text
+    # The producer is shown as context, not a picker: no id input, no search.
+    assert 'name="producer_id"' not in response.text
+    assert 'id="producer-search"' not in response.text
+    assert drink.name in response.text and "Test Brewery" in response.text
+
+
+def test_drink_edit_happy(signed_up_client, db, drink, extract_csrf):
+    html = signed_up_client.get(f"/drinks/{drink.id}/edit").text
+    response = signed_up_client.post(
+        f"/drinks/{drink.id}/edit",
+        data={
+            "name": "  Renamed Beer!  ",
+            "category": "cider",
+            "style": "  Dry  ",
+            "abv": "4.5",
+            "vintage": "",
+            "notes": "",
+            "tags": "",
+            "csrf_token": extract_csrf(html),
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == f"/drinks/{drink.id}"
+    db.expire_all()
+    row = db.get(Drink, drink.id)
+    assert row.name == "Renamed Beer!"
+    assert row.name_norm == "renamed beer"
+    assert row.category == "cider"
+    assert row.style == "Dry"
+    assert row.abv == 4.5
+    assert row.updated_at is not None  # the edit is stamped
+
+
+def test_drink_edit_rename_to_own_name_is_not_a_collision(
+    signed_up_client, db, drink, extract_csrf
+):
+    # A rename to a different case/punctuation of its OWN name is not a
+    # collision with itself: the dedupe re-check excludes the row being edited.
+    html = signed_up_client.get(f"/drinks/{drink.id}/edit").text
+    response = signed_up_client.post(
+        f"/drinks/{drink.id}/edit",
+        data={"name": "test BEER!", "category": "beer", "csrf_token": extract_csrf(html)},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    db.expire_all()
+    row = db.get(Drink, drink.id)
+    assert row.name == "test BEER!"
+    assert row.name_norm == "test beer"
+
+
+def test_drink_edit_rename_collision(signed_up_client, db, drink, extract_csrf):
+    # A second drink under the same producer is the collision target.
+    other = Drink(
+        id=new_id(),
+        name="Test Lager",
+        name_norm="test lager",
+        producer_id=drink.producer_id,
+        category="beer",
+        created_by="seed",
+        created_at=utcnow_iso(),
+    )
+    db.add(other)
+    db.commit()
+    html = signed_up_client.get(f"/drinks/{drink.id}/edit").text
+    response = signed_up_client.post(
+        f"/drinks/{drink.id}/edit",
+        data={"name": "Test Lager", "category": "beer", "csrf_token": extract_csrf(html)},
+    )
+    assert response.status_code == 200
+    assert "A drink with this name already exists for this producer." in response.text
+    db.expire_all()
+    assert db.get(Drink, drink.id).name == "Test Beer"  # unchanged
+
+
+def test_drink_edit_refuses_merged(signed_up_client, db, drink, extract_csrf):
+    survivor = Drink(
+        id=new_id(),
+        name="Survivor Beer",
+        name_norm="survivor beer",
+        producer_id=drink.producer_id,
+        category="beer",
+        created_by="seed",
+        created_at=utcnow_iso(),
+    )
+    db.add(survivor)
+    db.commit()
+    drink.merged_into = survivor.id
+    db.commit()
+    assert signed_up_client.get(f"/drinks/{drink.id}/edit").status_code == 409
+    token = extract_csrf(signed_up_client.get("/drinks/new").text)
+    response = signed_up_client.post(
+        f"/drinks/{drink.id}/edit",
+        data={"name": "X", "category": "beer", "csrf_token": token},
+    )
+    assert response.status_code == 409
+
+
+def test_drink_edit_updates_tags(signed_up_client, db, drink, extract_csrf):
+    html = signed_up_client.get(f"/drinks/{drink.id}/edit").text
+    response = signed_up_client.post(
+        f"/drinks/{drink.id}/edit",
+        data={
+            "name": "Test Beer",
+            "category": "beer",
+            "tags": "Semisweet, hoppy",
+            "csrf_token": extract_csrf(html),
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    db.expire_all()
+    row = db.get(Drink, drink.id)
+    assert sorted(tag.name for tag in row.tags) == ["Semisweet", "hoppy"]
+
+
+def test_drink_edit_csrf_failure(signed_up_client, drink):
+    response = signed_up_client.post(
+        f"/drinks/{drink.id}/edit", data={"name": "X", "category": "beer"}
+    )
+    assert response.status_code == 400
+
+
+def test_drink_edit_404(signed_up_client):
+    assert signed_up_client.get("/drinks/no-such-id/edit").status_code == 404
+
+
+def test_drink_detail_offers_edit_when_logged_in(signed_up_client, drink):
+    page = signed_up_client.get(f"/drinks/{drink.id}")
+    assert f"/drinks/{drink.id}/edit" in page.text
+
+
+def test_drink_detail_hides_edit_when_logged_out(client, drink):
+    page = client.get(f"/drinks/{drink.id}")
+    assert "/edit" not in page.text

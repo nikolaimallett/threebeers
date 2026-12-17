@@ -34,5 +34,8 @@
 <p>No drinks from this producer yet.</p>
 {% endif %}
 
-<p><a href="/drinks/new?producer_id={{ producer.id }}">Add a drink</a></p>
+<p>
+  <a href="/drinks/new?producer_id={{ producer.id }}">Add a drink</a>
+  {% if user %}· <a href="/producers/{{ producer.id }}/edit">Edit</a>{% endif %}
+</p>
 {% endblock %}

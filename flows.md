@@ -277,6 +277,27 @@ a drink page · the first-run CTA.
 
 **Exit:** back in drink creation (producer filled), or on the new producer's page.
 
+### Edit drink / producer (0.5)
+
+**Entry:** "Edit" on a drink or producer page (logged in). The catalog is shared, so any logged-in
+user can edit a row.
+
+**Happy path:**
+
+1. Open the edit form: the same fields as creation, pre-filled with the row's values. A drink's
+   producer is shown, not changed.
+2. Submit → the row is updated (`name_norm` recomputed, `updated_at` stamped) → back to the row's
+   page. The edit propagates: the watermark moves and the changes delta carries it — and the
+   drink's tags — to other devices (design.md §5).
+
+**Variants:**
+
+- **Error:** a rename colliding with another row → inline error, form preserved (the dedupe check
+  excludes the row being edited); validation error → form preserved.
+- **Merged:** editing a merged row is refused — it has been replaced, not edited.
+
+**Exit:** on the edited row's page.
+
 ### Search (M1)
 
 **Engine (shared by every surface):** FTS5 over two indexes — **drinks** (name, producer name, style)

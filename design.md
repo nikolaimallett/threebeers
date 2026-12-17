@@ -248,6 +248,10 @@ account.**
   disabled). The PWA's offline batch path is `POST /api/checkins`.
 - `GET /producers/new`, `GET /drinks/new` — creation form pages (M1).
 - `POST /drinks/new`, `POST /producers/new` — create drink / producer.
+- `GET /drinks/{id}/edit`, `GET /producers/{id}/edit` — edit form pages, pre-filled with the
+  row's values. The drink's producer is shown, not changed.
+- `POST /drinks/{id}/edit`, `POST /producers/{id}/edit` — apply the edit. A rename re-runs the
+  dedupe check excluding the row itself; a merged row is refused (`409`).
 - `POST /u/{username}/follow`, `POST /u/{username}/unfollow` — follow / unfollow (M4); follower and
   following lists are login-only.
 - `GET /import/untappd`, `POST /import/untappd` — Untappd import (M4): instructions + upload, then a

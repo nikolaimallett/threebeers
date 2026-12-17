@@ -85,6 +85,7 @@ def _render_producer_form(
     notes: str = "",
     return_to: str = "",
     duplicate: Producer | None = None,
+    editing: Producer | None = None,
 ) -> Response:
     return request.app.state.templates.TemplateResponse(
         request,
@@ -98,6 +99,7 @@ def _render_producer_form(
             "notes": notes,
             "return_to": return_to,
             "duplicate": duplicate,
+            "editing": editing,
             "kinds": PRODUCER_KINDS,
         },
     )
@@ -184,6 +186,83 @@ def producer_create(
 
     if return_to:
         return RedirectResponse(f"/drinks/new?producer_id={producer.id}", status_code=303)
+    return RedirectResponse(f"/producers/{producer.id}", status_code=303)
+
+
+@router.get("/producers/{producer_id}/edit")
+def producer_edit_form(request: Request, producer_id: str, db: Session = Depends(get_db)):
+    """The producer edit form, pre-filled with the row's values (flows.md: edit
+    producer). A merged row is refused — it has been replaced, not edited."""
+    user = get_current_user(request, db)
+    if user is None:
+        return RedirectResponse(f"/login?next=/producers/{producer_id}/edit", status_code=303)
+    producer = db.get(Producer, producer_id)
+    if producer is None:
+        raise HTTPException(status_code=404)
+    if producer.merged_into is not None:
+        raise HTTPException(status_code=409, detail="This producer was merged into another.")
+    return _render_producer_form(
+        request,
+        user,
+        editing=producer,
+        name=producer.name,
+        kind=producer.kind,
+        location=producer.location or "",
+        notes=producer.notes or "",
+    )
+
+
+@router.post("/producers/{producer_id}/edit")
+def producer_edit(
+    request: Request,
+    producer_id: str,
+    db: Session = Depends(get_db),
+    name: str = Form(""),
+    kind: str = Form(""),
+    location: str = Form(""),
+    notes: str = Form(""),
+    csrf_token: str = Form(""),
+):
+    if not verify_csrf_token(csrf_token):
+        raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
+    user = get_current_user(request, db)
+    if user is None:
+        return RedirectResponse(f"/login?next=/producers/{producer_id}/edit", status_code=303)
+    producer = db.get(Producer, producer_id)
+    if producer is None:
+        raise HTTPException(status_code=404)
+    if producer.merged_into is not None:
+        raise HTTPException(status_code=409, detail="This producer was merged into another.")
+
+    errors: dict[str, str] = {}
+    if (error := validate_name(name)) is not None:
+        errors["name"] = error
+    if (error := validate_kind(kind)) is not None:
+        errors["kind"] = error
+    preserved = {"name": name, "kind": kind, "location": location, "notes": notes}
+    if errors:
+        return _render_producer_form(
+            request, user, editing=producer, errors=errors, **preserved
+        )
+
+    normalized = normalize_name(name)
+    duplicate = find_duplicate_producer(db, normalized)
+    if duplicate is not None and duplicate.id != producer.id:
+        # The dedupe intent on a rename: one live producer per normalized name.
+        # A different id is a genuine collision; this row itself is not (the
+        # centralized routine, design.md §4).
+        errors["name"] = "A producer with this name already exists."
+        return _render_producer_form(
+            request, user, editing=producer, errors=errors, **preserved
+        )
+
+    producer.name = name.strip()
+    producer.name_norm = normalized
+    producer.kind = kind
+    producer.location = location.strip() or None
+    producer.notes = notes.strip() or None
+    producer.updated_at = utcnow_iso()
+    db.commit()
     return RedirectResponse(f"/producers/{producer.id}", status_code=303)
 
 
@@ -303,6 +382,7 @@ def _render_drink_form(
     tags: str = "",
     return_to: str = "",
     duplicate: Drink | None = None,
+    editing: Drink | None = None,
 ) -> Response:
     return request.app.state.templates.TemplateResponse(
         request,
@@ -322,6 +402,7 @@ def _render_drink_form(
             "tags": tags,
             "return_to": return_to,
             "duplicate": duplicate,
+            "editing": editing,
         },
     )
 
@@ -477,6 +558,126 @@ def drink_create(
         # The check-in handoff: back to the check-in form with the drink
         # filled in (flows.md: check-in — "create this drink").
         return RedirectResponse(f"{return_to}?drink_id={drink.id}", status_code=303)
+    return RedirectResponse(f"/drinks/{drink.id}", status_code=303)
+
+
+@router.get("/drinks/{drink_id}/edit")
+def drink_edit_form(request: Request, drink_id: str, db: Session = Depends(get_db)):
+    """The drink edit form, pre-filled with the row's values (flows.md: edit
+    drink). The producer is fixed — it is shown, not changed. A merged row is
+    refused — it has been replaced, not edited."""
+    user = get_current_user(request, db)
+    if user is None:
+        return RedirectResponse(f"/login?next=/drinks/{drink_id}/edit", status_code=303)
+    drink = db.get(Drink, drink_id)
+    if drink is None:
+        raise HTTPException(status_code=404)
+    if drink.merged_into is not None:
+        raise HTTPException(status_code=409, detail="This drink was merged into another.")
+    producer = db.get(Producer, drink.producer_id)
+    return _render_drink_form(
+        request,
+        user,
+        editing=drink,
+        name=drink.name,
+        producer_id=drink.producer_id,
+        producer_name=producer.name if producer is not None else "",
+        category=drink.category,
+        style=drink.style or "",
+        abv="" if drink.abv is None else f"{drink.abv:g}",
+        vintage="" if drink.vintage is None else str(drink.vintage),
+        notes=drink.notes or "",
+        tags=", ".join(tag.name for tag in drink.tags),
+    )
+
+
+@router.post("/drinks/{drink_id}/edit")
+def drink_edit(
+    request: Request,
+    drink_id: str,
+    db: Session = Depends(get_db),
+    name: str = Form(""),
+    category: str = Form(""),
+    style: str = Form(""),
+    abv: str = Form(""),
+    vintage: str = Form(""),
+    notes: str = Form(""),
+    tags: str = Form(""),
+    csrf_token: str = Form(""),
+):
+    if not verify_csrf_token(csrf_token):
+        raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
+    user = get_current_user(request, db)
+    if user is None:
+        return RedirectResponse(f"/login?next=/drinks/{drink_id}/edit", status_code=303)
+    drink = db.get(Drink, drink_id)
+    if drink is None:
+        raise HTTPException(status_code=404)
+    if drink.merged_into is not None:
+        raise HTTPException(status_code=409, detail="This drink was merged into another.")
+
+    producer = db.get(Producer, drink.producer_id)
+    producer_name = producer.name if producer is not None else ""
+
+    errors: dict[str, str] = {}
+    if (error := validate_name(name)) is not None:
+        errors["name"] = error
+    if (error := validate_category(category)) is not None:
+        errors["category"] = error
+
+    abv_value: float | None = None
+    if abv.strip():
+        try:
+            abv_value = float(abv)
+        except ValueError:
+            errors["abv"] = "ABV must be a number."
+        else:
+            if (error := validate_abv(abv_value)) is not None:
+                errors["abv"] = error
+
+    vintage_value: int | None = None
+    if vintage.strip():
+        try:
+            vintage_value = int(vintage)
+        except ValueError:
+            errors["vintage"] = "Vintage must be a whole number."
+        else:
+            if (error := validate_vintage(vintage_value)) is not None:
+                errors["vintage"] = error
+
+    preserved = {
+        "name": name,
+        "producer_id": drink.producer_id,
+        "producer_name": producer_name,
+        "category": category,
+        "style": style,
+        "abv": abv,
+        "vintage": vintage,
+        "notes": notes,
+        "tags": tags,
+    }
+    if errors:
+        return _render_drink_form(request, user, editing=drink, errors=errors, **preserved)
+
+    normalized = normalize_name(name)
+    duplicate = find_duplicate_drink(db, drink.producer_id, normalized)
+    if duplicate is not None and duplicate.id != drink.id:
+        # The dedupe intent on a rename: one active drink per (producer,
+        # name_norm). A different id is a genuine collision; this row itself is
+        # not (the centralized routine, design.md §4).
+        errors["name"] = "A drink with this name already exists for this producer."
+        return _render_drink_form(request, user, editing=drink, errors=errors, **preserved)
+
+    drink.name = name.strip()
+    drink.name_norm = normalized
+    drink.category = category
+    drink.style = style.strip() or None
+    drink.abv = abv_value
+    drink.vintage = vintage_value
+    drink.notes = notes.strip() or None
+    drink.tags = resolve_tags(db, clean_tag_names(tags.split(",")), user.id)
+    drink.updated_at = utcnow_iso()
+    db.commit()
     return RedirectResponse(f"/drinks/{drink.id}", status_code=303)
 
 

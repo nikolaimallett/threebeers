@@ -1,15 +1,15 @@
 {% extends "base.html" %}
 
-{% block title %}Add a producer — threebeers{% endblock %}
+{% block title %}{% if editing %}Edit {{ editing.name }}{% else %}Add a producer{% endif %} — threebeers{% endblock %}
 
 {% block content %}
-<h1>Add a producer</h1>
+<h1>{% if editing %}Edit {{ editing.name }}{% else %}Add a producer{% endif %}</h1>
 
 {% if duplicate %}
 <p>This already exists — <a href="/producers/{{ duplicate.name|slug }}">use it instead?</a></p>
 {% endif %}
 
-<form class="stack" method="post" action="/producers/new">
+<form class="stack" method="post" action="{% if editing %}/producers/{{ editing.id }}/edit{% else %}/producers/new{% endif %}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   {% if return_to %}<input type="hidden" name="return_to" value="{{ return_to }}">{% endif %}
 
@@ -39,7 +39,7 @@
     <textarea name="notes" rows="3">{{ notes }}</textarea>
   </label>
 
-  <button type="submit">Create producer</button>
+  <button type="submit">{% if editing %}Save changes{% else %}Create producer{% endif %}</button>
 </form>
 <script src="/static/js/offline/idb.js" defer></script>
 <script src="/static/js/offline/catalog.js" defer></script>
