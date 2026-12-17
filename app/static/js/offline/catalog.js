@@ -189,7 +189,7 @@
         return loaded;
       })
       .then(function () {
-        return window.idb.open("threebeers-offline", ["meta", "outbox"]);
+        return window.idb.open(window.idb.DB_NAME, window.idb.STORES);
       })
       .then(function (opened) {
         idbDb = opened;

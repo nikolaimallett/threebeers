@@ -9,6 +9,7 @@ from PIL import Image
 from sqlalchemy import func, select
 
 from app.models import Checkin
+from app.photos import MAX_PHOTO_BYTES
 from app.util import new_id, utcnow_iso
 
 # --- helpers ----------------------------------------------------------------------
@@ -141,6 +142,47 @@ def test_changes_returns_new_rows_as_upserts(authed, drink, producer):
     assert body["watermark"]
 
 
+def test_changes_since_normalizes_an_offset(authed, producer):
+    client, token = authed
+    client.post(
+        "/api/drinks",
+        json={
+            "id": new_id(),
+            "name": "Offset Beer",
+            "producer_id": producer.id,
+            "category": "beer",
+            "created_at": "2020-06-01T11:00:00.000000+00:00",
+        },
+        headers={"X-CSRF-Token": token},
+    )
+    # since is 12:00+02:00 == 10:00 UTC — before the drink's 11:00 UTC, so the
+    # drink must come back. Compared raw, the offset form's "+02:00" suffix
+    # would sort it after the stored "+00:00" rows and skip the drink.
+    body = client.get("/api/changes", params={"since": "2020-06-01T12:00:00+02:00"}).json()
+    assert any(entry["name"] == "Offset Beer" for entry in body["drinks"])
+
+
+def test_changes_since_normalizes_a_z_suffix(authed, producer):
+    client, token = authed
+    client.post(
+        "/api/drinks",
+        json={
+            "id": new_id(),
+            "name": "Zed Beer",
+            "producer_id": producer.id,
+            "category": "beer",
+            "created_at": "2020-06-01T10:00:00.500000+00:00",
+        },
+        headers={"X-CSRF-Token": token},
+    )
+    # since is 10:00:00Z — the same wall clock as the drink, which carries a
+    # fraction and a "+00:00" suffix. The drink is after since, so it must
+    # come back; compared raw, the stored "." sorts before the "Z" and the
+    # drink would be skipped.
+    body = client.get("/api/changes", params={"since": "2020-06-01T10:00:00Z"}).json()
+    assert any(entry["name"] == "Zed Beer" for entry in body["drinks"])
+
+
 # --- check-in batch ---------------------------------------------------------------
 
 
@@ -230,6 +272,16 @@ def test_checkins_keeps_a_client_created_at(authed, drink, db):
     assert row.created_at == created_at
 
 
+def test_checkins_treats_a_naive_created_at_as_utc(authed, drink, db):
+    client, token = authed
+    checkin_id = _create_checkin(client, token, drink, created_at="2020-06-01T12:00:00")
+    db.rollback()
+    row = db.get(Checkin, checkin_id)
+    # A naive timestamp is read as UTC — not shifted onto the server's local
+    # clock, which would store a different instant on a non-UTC host.
+    assert row.created_at == "2020-06-01T12:00:00.000000+00:00"
+
+
 def test_checkins_rejects_a_malformed_envelope(authed):
     client, token = authed
     assert (
@@ -254,6 +306,19 @@ def test_checkins_reports_partial_success(authed, drink):
         headers={"X-CSRF-Token": token},
     ).json()
     assert body["accepted"] == [good_id]
+    assert len(body["rejected"]) == 1
+
+
+def test_checkins_reject_a_traversal_id(authed, drink):
+    # An id that is not a UUID is refused at the door: it would otherwise ride
+    # into the photos directory name on a later upload.
+    client, token = authed
+    body = client.post(
+        "/api/checkins",
+        json={"checkins": [{"id": "../../evil", "drink_id": drink.id}]},
+        headers={"X-CSRF-Token": token},
+    ).json()
+    assert body["accepted"] == []
     assert len(body["rejected"]) == 1
 
 
@@ -333,6 +398,34 @@ def test_photos_reject_a_bad_format(authed, drink):
     assert response.status_code == 422
 
 
+def test_photos_reject_a_traversal_photo_id(authed, drink):
+    # The photo id names the file on the volume; a traversal-shaped id is
+    # refused before a byte is written, so nothing lands outside photos/.
+    client, token = authed
+    checkin_id = _create_checkin(client, token, drink)
+    response = client.post(
+        "/api/photos",
+        data={"checkin_id": checkin_id, "photo_id": "../../evil"},
+        files={"file": ("photo.jpg", _jpeg_bytes(), "image/jpeg")},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 422
+
+
+def test_photos_reject_an_oversized_upload(authed, drink):
+    # The cap is enforced while reading: an oversized upload is refused before
+    # it is buffered whole.
+    client, token = authed
+    checkin_id = _create_checkin(client, token, drink)
+    response = client.post(
+        "/api/photos",
+        data={"checkin_id": checkin_id, "photo_id": new_id()},
+        files={"file": ("photo.jpg", b"\x00" * (MAX_PHOTO_BYTES + 1), "image/jpeg")},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 422
+
+
 # --- drinks -----------------------------------------------------------------------
 
 
@@ -398,6 +491,21 @@ def test_drinks_reject_a_bad_category(authed, producer):
     assert response.status_code == 422
 
 
+def test_drinks_reject_a_traversal_id(authed, producer):
+    client, token = authed
+    response = client.post(
+        "/api/drinks",
+        json={
+            "id": "../../evil",
+            "name": "X",
+            "producer_id": producer.id,
+            "category": "beer",
+        },
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 422
+
+
 # --- producers --------------------------------------------------------------------
 
 
@@ -436,6 +544,16 @@ def test_producers_reject_a_bad_kind(authed):
     response = client.post(
         "/api/producers",
         json={"id": new_id(), "name": "X", "kind": "not-a-kind"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 422
+
+
+def test_producers_reject_a_traversal_id(authed):
+    client, token = authed
+    response = client.post(
+        "/api/producers",
+        json={"id": "../../evil", "name": "X", "kind": "brewery"},
         headers={"X-CSRF-Token": token},
     )
     assert response.status_code == 422

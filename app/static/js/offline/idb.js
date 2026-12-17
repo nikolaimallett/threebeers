@@ -53,6 +53,12 @@
   }
 
   window.idb = {
+    // The one database the offline stack uses and its stores (design.md §6):
+    // meta holds the snapshot watermark, outbox the queued records. Both
+    // catalog.js and offline_sync.js open them from here, so the names live
+    // in one place.
+    DB_NAME: "threebeers-offline",
+    STORES: ["meta", "outbox"],
     open: open,
     get: function (db, store, key) {
       return run(db, store, "readonly", function (s) {
@@ -72,11 +78,6 @@
     delete: function (db, store, key) {
       return run(db, store, "readwrite", function (s) {
         return s.delete(key);
-      });
-    },
-    clear: function (db, store) {
-      return run(db, store, "readwrite", function (s) {
-        return s.clear();
       });
     },
   };

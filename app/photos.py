@@ -9,9 +9,14 @@ The original is discarded.
 
 import io
 from dataclasses import dataclass
+from pathlib import Path
 
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
+from sqlalchemy.orm import Session
+
+from app.models import Checkin, Photo
+from app.util import utcnow_iso
 
 # The Pillow plugin for HEIC/HEIF openers (design.md §2).
 register_heif_opener()
@@ -85,3 +90,55 @@ def process_photo(data: bytes) -> ProcessedPhoto:
         width=width,
         height=height,
     )
+
+
+async def read_upload_capped(upload, limit: int = MAX_PHOTO_BYTES) -> bytes:
+    """Read an upload in chunks, refusing anything past ``limit`` before it is
+    fully buffered. Starlette's UploadFile carries no size attribute, so the
+    cap has to be enforced while reading — an oversized upload must not be
+    pulled whole into memory first."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise PhotoError(_TOO_LARGE)
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def store_photo(
+    db: Session,
+    photos_dir: Path,
+    checkin: Checkin,
+    photo_id: str,
+    processed: ProcessedPhoto,
+) -> Photo:
+    """Write one transcoded photo + thumbnail to the volume and add its row;
+    the caller commits. A client-supplied photo_id is only as trusted as its
+    shape, so the resolved targets are checked to stay inside the photos
+    directory before a byte is written (design.md §4: ids are UUIDs)."""
+    directory = photos_dir / checkin.id
+    directory.mkdir(parents=True, exist_ok=True)
+    image_path = directory / f"{photo_id}.jpg"
+    thumb_path = directory / f"{photo_id}_thumb.jpg"
+    root = photos_dir.resolve()
+    for target in (image_path, thumb_path):
+        if not target.resolve().is_relative_to(root):
+            raise PhotoError("That photo id is not valid.")
+    image_path.write_bytes(processed.image_bytes)
+    thumb_path.write_bytes(processed.thumb_bytes)
+    photo = Photo(
+        id=photo_id,
+        checkin_id=checkin.id,
+        path=f"photos/{checkin.id}/{photo_id}.jpg",
+        thumb_path=f"photos/{checkin.id}/{photo_id}_thumb.jpg",
+        width=processed.width,
+        height=processed.height,
+        created_at=utcnow_iso(),
+    )
+    db.add(photo)
+    return photo

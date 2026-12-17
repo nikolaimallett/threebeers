@@ -3,7 +3,7 @@
    Bump VERSION whenever the shell changes; activate moves the visited pages
    into the new cache before purging older ones. */
 
-const VERSION = "17";
+const VERSION = "21";
 const SHELL = `shell-${VERSION}`;
 const OFFLINE_PAGE = "/static/offline.html";
 
@@ -34,6 +34,18 @@ const PRECACHE = [
   "/static/icons/icon-512.png",
   "/static/offline.html",
 ];
+
+// True when a cached request is one of the precache entries. The precache
+// holds two URLs that carry a query string (the catalog worker and the
+// nested OPFS proxy), and cache keys carry the query — so the comparison has
+// to include it, not just the pathname, or those entries read as visited
+// pages and get dropped on a write.
+const PRECACHE_URLS = new Set(PRECACHE);
+
+function isPrecached(request) {
+  const url = new URL(request.url);
+  return PRECACHE_URLS.has(url.pathname + url.search);
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -76,13 +88,12 @@ self.addEventListener("activate", (event) => {
 // Entries the new precache already holds are left behind — they are freshly
 // installed — so only visited pages cross over.
 function migratePages(oldKey) {
-  const precachePaths = new Set(PRECACHE);
   return caches.open(oldKey).then((oldCache) =>
     oldCache.keys().then((requests) =>
       caches.open(SHELL).then((newCache) =>
         Promise.all(
           requests
-            .filter((request) => !precachePaths.has(new URL(request.url).pathname))
+            .filter((request) => !isPrecached(request))
             .map((request) =>
               oldCache.match(request).then((response) => {
                 if (response) {
@@ -145,12 +156,11 @@ function handleWrite(request) {
 // write is never masked by a cached page. The precache (the offline stack)
 // stays.
 function invalidatePages() {
-  const precachePaths = new Set(PRECACHE);
   return caches.open(SHELL).then((cache) =>
     cache.keys().then((requests) =>
       Promise.all(
         requests
-          .filter((request) => !precachePaths.has(new URL(request.url).pathname))
+          .filter((request) => !isPrecached(request))
           .map((request) => cache.delete(request))
       )
     )

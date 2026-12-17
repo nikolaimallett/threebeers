@@ -12,7 +12,7 @@ accepted no-op, so a flush that retries after a dropped connection never
 duplicates (design.md §5).
 """
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -38,10 +38,10 @@ from app.checkins import (
 )
 from app.db import get_db
 from app.models import Checkin, Drink, Photo, Producer
-from app.photos import PhotoError, process_photo
+from app.photos import PhotoError, process_photo, read_upload_capped, store_photo
 from app.security import get_current_user, verify_csrf_token
 from app.snapshot import build_snapshot, current_watermark, snapshot_watermark
-from app.util import to_iso, utcnow_iso
+from app.util import is_valid_id, to_iso, utcnow_iso
 
 router = APIRouter(prefix="/api")
 
@@ -79,12 +79,23 @@ async def _json_body(request: Request) -> Any:
         raise HTTPException(status_code=400, detail="Expected a JSON body.")
 
 
-def _require_iso_timestamp(raw: str) -> None:
-    """400 unless ``raw`` parses as an ISO 8601 timestamp."""
+def _as_utc(moment: datetime) -> datetime:
+    """A naive timestamp is read as UTC: the catalog stores UTC, and letting a
+    naive value ride on the server's local clock would shift it."""
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=UTC)
+    return moment
+
+
+def _normalize_since(raw: str) -> str:
+    """Parse a client-supplied ISO 8601 timestamp into the fixed-width UTC form
+    the catalog stores, so the delta comparison is a correct string comparison.
+    400 when it does not parse."""
     try:
-        datetime.fromisoformat(raw)
+        moment = datetime.fromisoformat(raw)
     except ValueError:
         raise HTTPException(status_code=400, detail="since is not valid ISO 8601.")
+    return to_iso(_as_utc(moment))
 
 
 def _optional_text(body: dict, key: str) -> str | None:
@@ -109,7 +120,7 @@ def _normalize_timestamp(raw: Any) -> tuple[str | None, str | None]:
         moment = datetime.fromisoformat(raw)
     except ValueError:
         return None, "Timestamp is not valid ISO 8601."
-    return to_iso(moment), None
+    return to_iso(_as_utc(moment)), None
 
 
 # --- snapshot --------------------------------------------------------------------
@@ -151,7 +162,10 @@ def get_changes(request: Request, since: str = "", db: Session = Depends(get_db)
     _require_user(request, db)
     if not since:
         raise HTTPException(status_code=400, detail="since is required.")
-    _require_iso_timestamp(since)
+    # Normalized to the stored fixed-width UTC form before the comparison: a
+    # `since` in any other valid ISO 8601 shape would otherwise compare
+    # wrong against the stored rows and silently skip them.
+    since = _normalize_since(since)
 
     drink_rows = db.execute(
         text(
@@ -219,6 +233,8 @@ def _ingest_checkin(db: Session, user, item: Any) -> tuple[str | None, str | Non
     checkin_id = item.get("id")
     if not isinstance(checkin_id, str) or not checkin_id:
         return None, "A check-in needs an id."
+    if not is_valid_id(checkin_id):
+        return checkin_id, "A check-in id is not valid."
 
     # Idempotent: the id already exists, so this is a retry, not a new row.
     # Client-generated UUIDv7 ids make a cross-user collision impractical
@@ -315,6 +331,8 @@ async def post_photos(request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail="checkin_id is required.")
     if not isinstance(photo_id, str) or not photo_id:
         raise HTTPException(status_code=400, detail="photo_id is required.")
+    if not is_valid_id(photo_id):
+        raise HTTPException(status_code=422, detail="A photo id is not valid.")
     if upload is None or not hasattr(upload, "read"):
         raise HTTPException(status_code=400, detail="A file is required.")
 
@@ -331,28 +349,13 @@ async def post_photos(request: Request, db: Session = Depends(get_db)):
         return {"id": photo_id, "created": False}
 
     try:
-        processed = process_photo(await upload.read())
+        processed = process_photo(await read_upload_capped(upload))
+        # store_photo writes the bytes and adds the row; the containment check
+        # inside it keeps a malformed id from ever reaching a path outside the
+        # photos directory.
+        store_photo(db, request.app.state.photos_dir, checkin, photo_id, processed)
     except PhotoError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
-
-    photos_dir = request.app.state.photos_dir
-    directory = photos_dir / checkin.id
-    directory.mkdir(parents=True, exist_ok=True)
-    image_path = directory / f"{photo_id}.jpg"
-    image_path.write_bytes(processed.image_bytes)
-    thumb_path = directory / f"{photo_id}_thumb.jpg"
-    thumb_path.write_bytes(processed.thumb_bytes)
-    db.add(
-        Photo(
-            id=photo_id,
-            checkin_id=checkin.id,
-            path=f"photos/{checkin.id}/{photo_id}.jpg",
-            thumb_path=f"photos/{checkin.id}/{photo_id}_thumb.jpg",
-            width=processed.width,
-            height=processed.height,
-            created_at=utcnow_iso(),
-        )
-    )
     db.commit()
     return {"id": photo_id, "created": True}
 
@@ -374,6 +377,8 @@ async def post_drinks(request: Request, db: Session = Depends(get_db)):
     drink_id = body.get("id")
     if not isinstance(drink_id, str) or not drink_id:
         raise HTTPException(status_code=422, detail="A drink needs an id.")
+    if not is_valid_id(drink_id):
+        raise HTTPException(status_code=422, detail="A drink id is not valid.")
     if db.get(Drink, drink_id) is not None:
         # Idempotent re-post: the row exists, nothing to do.
         return {"id": drink_id, "created": False}
@@ -455,6 +460,8 @@ async def post_producers(request: Request, db: Session = Depends(get_db)):
     producer_id = body.get("id")
     if not isinstance(producer_id, str) or not producer_id:
         raise HTTPException(status_code=422, detail="A producer needs an id.")
+    if not is_valid_id(producer_id):
+        raise HTTPException(status_code=422, detail="A producer id is not valid.")
     if db.get(Producer, producer_id) is not None:
         return {"id": producer_id, "created": False}
 

@@ -118,70 +118,21 @@ function importSnapshot(bytes) {
   return sqlite3.oo1.OpfsDb.importDb(CATALOG_DB, bytes);
 }
 
-// Apply a /api/changes delta on a short-lived handle. Producers land before
-// drinks so a drink's FTS row can pick up its producer name. FTS
-// bookkeeping is skipped when the snapshot shipped without FTS tables.
-// Upserts are idempotent, so a delta that fails partway is simply
-// re-applied on the next refresh (the stored watermark only advances on
-// success).
+// Apply a /api/changes delta on a short-lived handle, through the same
+// upserts offline creation uses — one implementation of the row + FTS
+// bookkeeping. Producers land before drinks so a drink's FTS row can pick up
+// its producer name. FTS bookkeeping is skipped when the snapshot shipped
+// without FTS tables. Upserts are idempotent, so a delta that fails partway
+// is simply re-applied on the next refresh (the stored watermark only
+// advances on success).
 function applyChanges(delta) {
   withCatalog(function (handle) {
     var hasFts = catalogHasFts(handle);
     (delta.producers || []).forEach(function (producer) {
-      handle.exec({
-        sql: "INSERT OR REPLACE INTO producers (id, name, kind, location)" +
-             " VALUES (:id, :name, :kind, :location)",
-        bind: {
-          ":id": producer.id,
-          ":name": producer.name,
-          ":kind": producer.kind,
-          ":location": producer.location,
-        },
-      });
-      if (hasFts) {
-        handle.exec({
-          sql: "DELETE FROM producers_fts WHERE producer_id = :id",
-          bind: { ":id": producer.id },
-        });
-        handle.exec({
-          sql: "INSERT INTO producers_fts (producer_id, name)" +
-               " VALUES (:id, :name)",
-          bind: { ":id": producer.id, ":name": producer.name },
-        });
-      }
+      upsertProducer(handle, producer, hasFts);
     });
     (delta.drinks || []).forEach(function (drink) {
-      handle.exec({
-        sql: "INSERT OR REPLACE INTO drinks (id, name, producer_id, category," +
-             " style, abv, vintage) VALUES (:id, :name, :producer_id, :category," +
-             " :style, :abv, :vintage)",
-        bind: {
-          ":id": drink.id,
-          ":name": drink.name,
-          ":producer_id": drink.producer_id,
-          ":category": drink.category,
-          ":style": drink.style,
-          ":abv": drink.abv,
-          ":vintage": drink.vintage,
-        },
-      });
-      if (hasFts) {
-        handle.exec({
-          sql: "DELETE FROM drinks_fts WHERE drink_id = :id",
-          bind: { ":id": drink.id },
-        });
-        handle.exec({
-          sql: "INSERT INTO drinks_fts (drink_id, name, producer_name, style)" +
-               " VALUES (:id, :name," +
-               " (SELECT name FROM producers WHERE id = :producer_id), :style)",
-          bind: {
-            ":id": drink.id,
-            ":name": drink.name,
-            ":producer_id": drink.producer_id,
-            ":style": drink.style,
-          },
-        });
-      }
+      upsertDrink(handle, drink, hasFts);
     });
   });
 }
@@ -270,7 +221,9 @@ function searchDrinks(query, category) {
 
 // --- offline creation (design.md §6: inserted on creation, synced by id) --
 
-function upsertProducer(handle, producer) {
+// `hasFts` may be passed in when the caller already probed it (a delta
+// applies many rows against one handle); otherwise it is probed per call.
+function upsertProducer(handle, producer, hasFts) {
   handle.exec({
     sql: "INSERT OR REPLACE INTO producers (id, name, kind, location)" +
          " VALUES (:id, :name, :kind, :location)",
@@ -281,7 +234,10 @@ function upsertProducer(handle, producer) {
       ":location": producer.location || null,
     },
   });
-  if (catalogHasFts(handle)) {
+  if (hasFts === undefined) {
+    hasFts = catalogHasFts(handle);
+  }
+  if (hasFts) {
     handle.exec({
       sql: "DELETE FROM producers_fts WHERE producer_id = :id",
       bind: { ":id": producer.id },
@@ -294,7 +250,7 @@ function upsertProducer(handle, producer) {
   }
 }
 
-function upsertDrink(handle, drink) {
+function upsertDrink(handle, drink, hasFts) {
   handle.exec({
     sql: "INSERT OR REPLACE INTO drinks (id, name, producer_id, category," +
          " style, abv, vintage) VALUES (:id, :name, :producer_id, :category," +
@@ -309,7 +265,10 @@ function upsertDrink(handle, drink) {
       ":vintage": drink.vintage,
     },
   });
-  if (catalogHasFts(handle)) {
+  if (hasFts === undefined) {
+    hasFts = catalogHasFts(handle);
+  }
+  if (hasFts) {
     handle.exec({
       sql: "DELETE FROM drinks_fts WHERE drink_id = :id",
       bind: { ":id": drink.id },
