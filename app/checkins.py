@@ -21,12 +21,28 @@ PAGE_SIZE = 20
 def checkin_entries(db: Session, checkins: list[Checkin]) -> list[dict]:
     """Render-ready entries for a check-in list: the row, its drink, its
     user (None when the account was deleted — the row renders as the
-    "deleted user" placeholder), and the formatted time."""
+    "deleted user" placeholder), and the formatted time.
+
+    The distinct drinks and users ride two batched queries, not one lookup per
+    row — a list page used to issue up to two queries per check-in (the 0.3.1
+    review's N+1). A missing drink or user still resolves to None."""
+    drink_ids = {checkin.drink_id for checkin in checkins}
+    user_ids = {checkin.user_id for checkin in checkins}
+    drinks = (
+        {row.id: row for row in db.scalars(select(Drink).where(Drink.id.in_(drink_ids)))}
+        if drink_ids
+        else {}
+    )
+    users = (
+        {row.id: row for row in db.scalars(select(User).where(User.id.in_(user_ids)))}
+        if user_ids
+        else {}
+    )
     return [
         {
             "checkin": checkin,
-            "drink": db.get(Drink, checkin.drink_id),
-            "entry_user": db.get(User, checkin.user_id),
+            "drink": drinks.get(checkin.drink_id),
+            "entry_user": users.get(checkin.user_id),
             "when": format_timestamp(checkin.created_at),
         }
         for checkin in checkins
