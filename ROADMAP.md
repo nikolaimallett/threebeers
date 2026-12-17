@@ -1,7 +1,7 @@
 # Roadmap
 
-Planned work beyond the current release. **0.3.1** is the bugfix release (code
-complete, release cut held); the items below are scoped for **0.4.0**.
+Planned work beyond the current release. **0.3.1** is cut (the bugfix
+release); the items below are the **0.4.0** scope.
 
 ## 0.4.0
 
@@ -53,55 +53,62 @@ input the server resolves — and because producer names are deduped (one live
 producer per normalized name), a name resolves to **at most one** producer, so
 this path is simpler than the drink case (no ambiguity branch).
 
-### 3. The 400 on offline producer creation — open, unconfirmed
+### 3. The 400 on offline producer creation — confirmed: a dev-environment artifact
 
 **Symptom:** creating a producer offline sometimes answers a 400.
 
-**Analysis:** the only 400 `POST /producers/new` can emit is the CSRF check, and
-that check cannot fail against a stable `THREEBEERS_SECRET_KEY` (the token is a
-stateless HMAC verified against the current key). Leading hypothesis: the
-documented dev run command generates a **new key on every start**
+**Analysis (confirmed):** the only 400 `POST /producers/new` can emit is the CSRF
+check, and that check cannot fail against a stable `THREEBEERS_SECRET_KEY` (the
+token is a stateless HMAC verified against the current key). The dev run command
+generated a **new key on every start**
 (`THREEBEERS_SECRET_KEY=$(openssl rand -hex 32)`), and the service worker serves
 a cached page carrying a now-stale token — so the form (or an offline-created
-producer's flush) verifies against a key that did not issue it. That would make
-this a dev-environment artifact, not a production bug (prod sets the key once).
+producer's flush) verifies against a key that did not issue it. A dev-environment
+artifact, not a production bug (prod sets the key once).
 
-**To confirm or kill it:** run once with a *fixed* `THREEBEERS_SECRET_KEY`,
-restart, and retry the offline producer create. No 400 → it was key rotation (an
-operational / docs matter — there is no clean code fix that does not undercut the
-stateless-CSRF design). Still 400s → reproduce and dig deeper.
+**Experiment (2026-12-16):** with a fixed key, issue a token, restart with the
+*same* key, reuse the token — form POST 303, API flush 200. Restart with a
+*different* key, reuse it — both answer 400. A token issued by the current key
+verifies fine. The mechanism is exactly the key rotation above.
+
+**Resolution:** a docs matter — the dev run command (README, AGENTS.md) now
+generates the key once (`data/dev-key`, gitignored) and reuses it; design.md §7
+records that the key must stay stable across restarts. No code fix: none exists
+that does not undercut the stateless-CSRF design, and production sets the key
+once.
 
 ### 4. Custom tags on drinks
 
 Users tag drinks with their own descriptors — ciders "semisweet", wines "dry",
 beers "hoppy" — so the catalog can be sliced by taste, not just by style.
 
-**Shape (forks to settle when picked up):**
+**Shape (settled):**
 
 - Data: a `tags` table (user-created names, deduped case-insensitively the way
   producers are) plus a `drink_tags` join — many-to-many. Tags attach to
-  **drinks** for now; producers and check-ins are not tagged.
-- Management: tags are created from the drink form — free text with a
-  typeahead over existing tags — and attached/detached there. A dedicated tags
-  page can come later.
-- Offline: tag changes ride the outbox like every other write — either a new op
-  type or the drink op extended to carry tags. The worker's local catalog
-  carries tags too, so suggestions work offline.
-- Migration: a new Alembic revision — `0006` if it lands after the photo
-  removal (`0005`).
+  **drinks** only; producers and check-ins are not tagged. The catalog is
+  shared — no per-user scoping — so tags follow the `Producer` shape: global,
+  `name` + `name_norm`.
+- Input: suggest **and** allow new — a typeahead over existing tags with free
+  text; a typed name that matches nothing becomes a new tag, deduped
+  case-insensitively on the server.
+- Offline: the drink op extended to carry tags — no new op type. There is no
+  drink-edit flow, so tags only ride the creation record, and the flush
+  ordering already works. The worker's local catalog carries tags too, so
+  suggestions work offline.
+- Migration: `0006`, after the photo removal (`0005`).
 - Contract docs, same commit: design.md §4 (tables), §5 (endpoints), §6
   (outbox ops), flows.md.
 
-**Open questions:**
-
-- Drinks only, or producers too?
-- Suggestions over existing tags, free-form only, or both (suggest + allow
-  new)?
-- Filtering the catalog / timeline by tag in the first cut, or later?
+**Deferred:** filtering the catalog / timeline by tag — wanted, but not in the
+first tags cut (see the shelf below).
 
 ## Also on the shelf (not committed scope)
 
-Deferred from the 0.3.1 review, available whenever: the double `get_session` per
-request, the `checkin_entries` N+1, the picker's DOMParser merge, splitting
-`offline_sync.js`; plus the out-of-scope notes (login rate-limiting, snapshot
-watermark not moving on merges, container-as-root).
+Deferred, available whenever: filtering the catalog / timeline by drink tag
+(wanted; the first tags cut only creates, attaches, and displays); a dedicated
+tags page (the drink form is the only management surface until then). From the
+0.3.1 review: the double `get_session` per request, the `checkin_entries` N+1,
+the picker's DOMParser merge, splitting `offline_sync.js`; plus the
+out-of-scope notes (login rate-limiting, snapshot watermark not moving on
+merges, container-as-root).
