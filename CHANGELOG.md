@@ -2,6 +2,38 @@
 
 Release notes for threebeers, newest first.
 
+## 0.4.0 (2026-12-16)
+
+The catalog release: drinks carry your own tags, the producer field gets a
+search, and the photo feature is gone — a booze-ranking app, not a social
+platform.
+
+**What you can do**
+
+- Tag drinks with your own descriptors — ciders "semisweet", wines "dry",
+  beers "hoppy". The drink form's tag field suggests existing tags and lets
+  you type a new one; names dedupe case-insensitively. Tags ride the drink
+  creation offline, so they queue and sync like everything else. Filtering
+  the catalog by tag is on the shelf.
+- Pick a producer by search instead of a list that grew with the catalog.
+  The picker runs against your device's copy of the catalog, so it works
+  offline; without JS the field is a producer-name text input the server
+  resolves.
+- Photos are gone from check-ins. A device holding check-ins queued *with
+  photos* syncs them **without** the photos — the check-in itself is never
+  dropped; the bytes just have nowhere to go.
+- The pickers survive an app update: they are precached with the shell, and
+  a half-updated catalog now means no local rows, not a dead search.
+
+**For operators**
+
+- Migrations 0005 and 0006: the `photos` table is dropped, and `tags` +
+  `drink_tags` land. Docker instances get them on startup; native instances
+  run `alembic upgrade head`.
+- The runtime no longer carries Pillow or pillow-heif — the image is
+  lighter — and the `photos/` directory is no longer used.
+- No new settings.
+
 ## 0.3.1 (2026-12-16)
 
 Bugfixes and hardening from using the offline release: the catalog that
