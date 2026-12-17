@@ -381,7 +381,9 @@ Single Dockerfile (python:3.12-slim base):
 - Config via env:
   - `THREEBEERS_SECRET_KEY` — signing key for session cookies and CSRF tokens. CSRF tokens are
     stateless HMAC-SHA256 signatures over random nonces, rendered as hidden form fields and verified
-    on every state-changing request.
+    on every state-changing request. Keep the key stable across restarts: rotating it invalidates
+    every outstanding token, including the ones in pages the client has cached — writes from those
+    pages answer 400 until the pages are refreshed.
   - `THREEBEERS_DB_PATH` (optional) — SQLite file path; defaults to `./data/threebeers.db` (the Docker
     compose file sets `/data/threebeers.db`).
   - `THREEBEERS_ADMIN_USER` (optional) — bootstraps the first admin by setting `is_admin`: on

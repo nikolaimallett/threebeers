@@ -32,7 +32,7 @@ These cause crashes, data loss, or security failures if violated:
 ## Commands
 
 - Install: `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]" && .venv/bin/alembic upgrade head`
-- Run: `THREEBEERS_SECRET_KEY=$(openssl rand -hex 32) .venv/bin/uvicorn app.main:create_app --factory`, then open <http://localhost:8000>
+- Run: `mkdir -p data && [ -f data/dev-key ] || openssl rand -hex 32 > data/dev-key` — the key is generated once and reused (`data/` is gitignored); rotating it between starts invalidates the CSRF tokens in pages the client has cached, and writes from them answer 400. Then `THREEBEERS_SECRET_KEY=$(cat data/dev-key) .venv/bin/uvicorn app.main:create_app --factory`, then open <http://localhost:8000>
 - Test (full): `.venv/bin/pytest`
 - Test (single): `.venv/bin/pytest tests/test_checkins.py::test_name`
 - JS logic tests: `node --test tests/js/`
