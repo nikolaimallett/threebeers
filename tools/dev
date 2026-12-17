@@ -1,0 +1,131 @@
+#!/bin/sh
+# tools/dev — run the threebeers dev server in the background.
+#
+#   tools/dev            start (default)
+#   tools/dev start      start
+#   tools/dev stop       stop
+#   tools/dev restart    stop + start
+#   tools/dev status     report whether it is running
+#   tools/dev help       show this help
+#
+# The server listens on http://localhost:8000 (override with PORT=...).
+# .py and .html changes reload automatically; logs go to data/dev-server.log.
+
+set -eu
+
+# Resolve the repo root from this script's location, so it works from any cwd.
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$ROOT"
+
+VENV="$ROOT/.venv"
+DATA="$ROOT/data"
+PIDFILE="$DATA/dev-server.pid"
+LOGFILE="$DATA/dev-server.log"
+PORT="${PORT:-8000}"
+URL="http://localhost:$PORT"
+
+die() {
+    printf 'tools/dev: %s\n' "$1" >&2
+    exit 1
+}
+
+# Print the running pid if the server is up; clean up a stale pidfile otherwise.
+running_pid() {
+    [ -f "$PIDFILE" ] || return 1
+    pid=$(cat "$PIDFILE" 2>/dev/null) || return 1
+    case "$pid" in
+        '' | *[!0-9]*) rm -f "$PIDFILE"; return 1 ;;
+    esac
+    if kill -0 "$pid" 2>/dev/null; then
+        printf '%s' "$pid"
+        return 0
+    fi
+    rm -f "$PIDFILE"
+    return 1
+}
+
+start() {
+    [ -x "$VENV/bin/uvicorn" ] ||
+        die 'no .venv — install first: python3 -m venv .venv && .venv/bin/pip install -e ".[dev]" && .venv/bin/alembic upgrade head'
+    if pid=$(running_pid); then
+        printf 'tools/dev: already running (pid %s) — %s\n' "$pid" "$URL"
+        printf '  tools/dev stop to stop it, tools/dev restart to restart\n'
+        return 0
+    fi
+    if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+        die "port $PORT is already in use — stop whatever holds it, or serve elsewhere with PORT=<n> tools/dev"
+    fi
+    mkdir -p "$DATA"
+    [ -f "$DATA/dev-key" ] || openssl rand -hex 32 >"$DATA/dev-key"
+    printf '\n=== tools/dev start %s ===\n' "$(date)" >>"$LOGFILE"
+    THREEBEERS_SECRET_KEY=$(cat "$DATA/dev-key") \
+        nohup "$VENV/bin/uvicorn" app.main:create_app --factory \
+        --reload --reload-include '*.html' --port "$PORT" \
+        >>"$LOGFILE" 2>&1 &
+    echo $! >"$PIDFILE"
+    # Wait for the server to answer (any HTTP status counts as up); fail fast
+    # with the log tail if the process died instead.
+    i=0
+    while [ $i -lt 50 ]; do
+        if ! kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+            tail -n 5 "$LOGFILE" >&2 || true
+            rm -f "$PIDFILE"
+            die "server failed to start — see $LOGFILE"
+        fi
+        code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' "$URL/" || true)
+        if [ -n "$code" ] && [ "$code" != "000" ]; then
+            printf 'tools/dev: started (pid %s) — %s\n' "$(cat "$PIDFILE")" "$URL"
+            printf '  logs: %s\n' "$LOGFILE"
+            printf '  tools/dev stop to stop it\n'
+            return 0
+        fi
+        sleep 0.1
+        i=$((i + 1))
+    done
+    printf 'tools/dev: started (pid %s) but no HTTP answer yet — %s\n' "$(cat "$PIDFILE")" "$URL"
+    printf '  check %s if this does not clear up\n' "$LOGFILE"
+}
+
+stop() {
+    if ! pid=$(running_pid); then
+        printf 'tools/dev: not running\n'
+        return 0
+    fi
+    # --reload runs a reloader parent plus a worker child; kill both so the
+    # port is really free before a restart.
+    pkill -P "$pid" 2>/dev/null || true
+    kill "$pid" 2>/dev/null || true
+    i=0
+    while kill -0 "$pid" 2>/dev/null && [ $i -lt 50 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        kill -9 "$pid" 2>/dev/null || true
+        pkill -9 -P "$pid" 2>/dev/null || true
+    fi
+    rm -f "$PIDFILE"
+    printf 'tools/dev: stopped\n'
+}
+
+status() {
+    if pid=$(running_pid); then
+        printf 'running (pid %s) — %s\n' "$pid" "$URL"
+        return 0
+    fi
+    printf 'not running\n'
+    return 1
+}
+
+usage() {
+    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+case "${1:-start}" in
+    start) start ;;
+    stop) stop ;;
+    restart) stop; start ;;
+    status) status ;;
+    help | -h | --help) usage ;;
+    *) die "unknown command: $1 (try tools/dev help)" ;;
+esac

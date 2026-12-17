@@ -10,19 +10,25 @@ Requires Python 3.12+.
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 .venv/bin/alembic upgrade head
-mkdir -p data
-[ -f data/dev-key ] || openssl rand -hex 32 > data/dev-key
-THREEBEERS_SECRET_KEY=$(cat data/dev-key) \
-  .venv/bin/uvicorn app.main:create_app --factory
 ```
 
-Open <http://localhost:8000>. Run tests with `.venv/bin/pytest` and lint with
+Then run the dev server with `tools/dev`:
+
+```sh
+tools/dev          # start it, in the background, on <http://localhost:8000>
+tools/dev status   # report whether it is running
+tools/dev restart  # restart it
+tools/dev stop     # stop it
+```
+
+`.py` and `.html` edits reload automatically; logs go to
+`data/dev-server.log`. Run tests with `.venv/bin/pytest` and lint with
 `.venv/bin/ruff check .`.
 
-The dev key is generated once and reused across restarts: CSRF tokens are
-signed with it, so restarting with a different key invalidates the tokens in
-pages the client has cached, and writes from those pages answer 400 until the
-pages are refreshed.
+The dev key is generated once by the script and reused across restarts: CSRF
+tokens are signed with it, so restarting with a different key invalidates the
+tokens in pages the client has cached, and writes from those pages answer 400
+until the pages are refreshed.
 
 ## Running with Docker
 

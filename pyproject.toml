@@ -19,6 +19,7 @@ dev = [
     "httpx>=0.27",
     "ruff>=0.5",
     "pillow>=11.0",
+    "watchfiles>=0.21",
 ]
 
 [build-system]
