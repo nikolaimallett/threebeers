@@ -71,6 +71,34 @@ restart, and retry the offline producer create. No 400 → it was key rotation (
 operational / docs matter — there is no clean code fix that does not undercut the
 stateless-CSRF design). Still 400s → reproduce and dig deeper.
 
+### 4. Custom tags on drinks
+
+Users tag drinks with their own descriptors — ciders "semisweet", wines "dry",
+beers "hoppy" — so the catalog can be sliced by taste, not just by style.
+
+**Shape (forks to settle when picked up):**
+
+- Data: a `tags` table (user-created names, deduped case-insensitively the way
+  producers are) plus a `drink_tags` join — many-to-many. Tags attach to
+  **drinks** for now; producers and check-ins are not tagged.
+- Management: tags are created from the drink form — free text with a
+  typeahead over existing tags — and attached/detached there. A dedicated tags
+  page can come later.
+- Offline: tag changes ride the outbox like every other write — either a new op
+  type or the drink op extended to carry tags. The worker's local catalog
+  carries tags too, so suggestions work offline.
+- Migration: a new Alembic revision — `0006` if it lands after the photo
+  removal (`0005`).
+- Contract docs, same commit: design.md §4 (tables), §5 (endpoints), §6
+  (outbox ops), flows.md.
+
+**Open questions:**
+
+- Drinks only, or producers too?
+- Suggestions over existing tags, free-form only, or both (suggest + allow
+  new)?
+- Filtering the catalog / timeline by tag in the first cut, or later?
+
 ## Also on the shelf (not committed scope)
 
 Deferred from the 0.3.1 review, available whenever: the double `get_session` per
