@@ -67,6 +67,9 @@ class Producer(Base):
     # dangles and renders as a "deleted user" (design.md §4/§5).
     created_by: Mapped[str] = mapped_column(Text)
     created_at: Mapped[str] = mapped_column(Text)
+    # Stamped on create (= created_at) and bumped on every edit; the snapshot
+    # watermark and the /api/changes delta read it to see edits (design.md §4).
+    updated_at: Mapped[str | None] = mapped_column(Text)
     merged_into: Mapped[str | None] = mapped_column(ForeignKey("producers.id"))
 
     drinks: Mapped[list["Drink"]] = relationship(back_populates="producer")
@@ -88,6 +91,9 @@ class Drink(Base):
     # No FK on purpose — see Producer.created_by.
     created_by: Mapped[str] = mapped_column(Text)
     created_at: Mapped[str] = mapped_column(Text)
+    # Stamped on create (= created_at) and bumped on every edit; the snapshot
+    # watermark and the /api/changes delta read it to see edits (design.md §4).
+    updated_at: Mapped[str | None] = mapped_column(Text)
     merged_into: Mapped[str | None] = mapped_column(ForeignKey("drinks.id"))
     active: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
 

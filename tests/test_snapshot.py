@@ -130,6 +130,16 @@ def test_current_watermark_is_the_newest_created_at(db, producer):
     assert current_watermark(db) == later
 
 
+def test_current_watermark_sees_an_edit(db, producer, drink):
+    # An edit stamps updated_at with no row created; the watermark reads it, so
+    # the snapshot still rebuilds (design.md §4: the watermark is the newest
+    # created_at/updated_at).
+    later = "2999-01-01T00:00:00.000000+00:00"
+    drink.updated_at = later
+    db.commit()
+    assert current_watermark(db) == later
+
+
 def test_fts_indexes_present_when_available(db, producer, drink, tmp_path):
     dest = tmp_path / "catalog.db"
     build_snapshot(db, dest)

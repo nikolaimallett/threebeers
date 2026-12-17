@@ -114,13 +114,21 @@ def fts5_available(db: Session) -> bool:
 
 
 def current_watermark(db: Session) -> str:
-    """The newest catalog created_at — the watermark a snapshot must reach to
-    be current. Empty catalog -> "" (compares below any ISO timestamp, so the
-    first write always rebuilds)."""
-    newest_drink = db.scalar(text("SELECT MAX(created_at) FROM drinks"))
-    newest_producer = db.scalar(text("SELECT MAX(created_at) FROM producers"))
-    candidates = [value for value in (newest_drink, newest_producer) if value]
-    return max(candidates) if candidates else ""
+    """The newest catalog timestamp — the watermark a snapshot must reach to be
+    current. Edits stamp ``updated_at``, so it is read alongside ``created_at``
+    on both tables: an edit alone moves the watermark and rebuilds the snapshot.
+    Empty catalog -> "" (compares below any ISO timestamp, so the first write
+    always rebuilds)."""
+    newest = db.scalar(
+        text(
+            "SELECT MAX(m) FROM ("
+            "  SELECT MAX(created_at) AS m FROM drinks"
+            "  UNION ALL SELECT MAX(updated_at) FROM drinks"
+            "  UNION ALL SELECT MAX(created_at) FROM producers"
+            "  UNION ALL SELECT MAX(updated_at) FROM producers)"
+        )
+    )
+    return newest or ""
 
 
 def _meta_value(snapshot_path: Path, key: str) -> str | None:

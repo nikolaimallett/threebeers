@@ -108,6 +108,8 @@ producers (                             -- brewery, winery, distillery, meadery,
   created_by TEXT NOT NULL,              -- no FK on purpose: catalog rows survive
                                          -- account deletion (the id dangles; §5)
   created_at TEXT NOT NULL,
+  updated_at TEXT,                       -- stamped on create, bumped on edit;
+                                         -- the watermark + changes delta read it
   merged_into TEXT REFERENCES producers(id),
   -- M5 provenance (additive; deferrable without rewriting the model):
   barcode TEXT,
@@ -131,6 +133,8 @@ drinks (
   created_by TEXT NOT NULL,              -- no FK on purpose: catalog rows survive
                                          -- account deletion (the id dangles; §5)
   created_at TEXT NOT NULL,
+  updated_at TEXT,                       -- stamped on create, bumped on edit;
+                                         -- the watermark + changes delta read it
   merged_into TEXT REFERENCES drinks(id),
   active INTEGER NOT NULL DEFAULT 1,    -- 0 = hidden/merged
   -- M5 provenance (additive):
@@ -275,9 +279,9 @@ after a dropped connection never duplicates.
   virtual tables over (drink name, producer name, style) and (producer name), and a `meta` table. The
   FTS tables are omitted when this SQLite build lacks FTS5 and the client falls back to the LIKE
   search. Served with `ETag` (the watermark); `If-None-Match` returns `304`. A snapshot whose
-  watermark trails the database's newest `created_at` is stale and rebuilt on request, and so is one
-  carrying an older schema version (a snapshot cached by an earlier release). Target < 10 MB
-  gzipped for 100k drinks.
+  watermark trails the database's newest `created_at`/`updated_at` is stale and rebuilt on request,
+  and so is one carrying an older schema version (a snapshot cached by an earlier release). Target
+  < 10 MB gzipped for 100k drinks.
 - `GET /api/changes?since=<iso8601>` — JSON delta of rows created since `since`:
   `{ "watermark": ..., "drinks": [...], "producers": [...] }`, each entry carrying an
   `op: "upsert"`. The client applies these to its local SQLite copy (upserts by id). The

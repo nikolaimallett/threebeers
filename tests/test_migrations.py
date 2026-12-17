@@ -5,11 +5,11 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import Base, Drink, Producer
+from app.models import Base
 from app.search import search_catalog
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -160,32 +160,26 @@ def test_search_index_backfill(tmp_path, monkeypatch):
     if "fts5" not in modules:
         pytest.skip("this SQLite build has no FTS5")
 
-    # Seed the catalog in the 0002 state: rows with no indexes to feed.
+    # Seed the catalog in the 0002 state: rows with no indexes to feed. The
+    # raw INSERT names the columns 0002 actually has — the model has moved on
+    # (updated_at, tags) and must not leak into a pre-0007 schema.
     command.upgrade(Config("alembic.ini"), "0002")
-    with Session(engine) as db:
-        db.add(
-            Producer(
-                id="producer-1",
-                name="Miller Brewing",
-                name_norm="miller brewing",
-                kind="brewery",
-                created_by="seed",
-                created_at="2026-12-13T00:00:00+00:00",
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO producers (id, name, name_norm, kind, created_by, created_at)"
+                " VALUES ('producer-1', 'Miller Brewing', 'miller brewing', 'brewery',"
+                " 'seed', '2026-12-13T00:00:00+00:00')"
             )
         )
-        db.commit()
-        db.add(
-            Drink(
-                id="drink-1",
-                name="Miller Lite",
-                name_norm="miller lite",
-                producer_id="producer-1",
-                category="beer",
-                created_by="seed",
-                created_at="2026-12-13T00:00:00+00:00",
+        connection.execute(
+            text(
+                "INSERT INTO drinks (id, name, name_norm, producer_id, category,"
+                " created_by, created_at) VALUES ('drink-1', 'Miller Lite',"
+                " 'miller lite', 'producer-1', 'beer', 'seed',"
+                " '2026-12-13T00:00:00+00:00')"
             )
         )
-        db.commit()
 
     # 0003 creates the (empty) indexes; 0004 backfills them.
     command.upgrade(Config("alembic.ini"), "head")

@@ -167,6 +167,7 @@ def producer_create(
             duplicate=duplicate,
         )
 
+    now = utcnow_iso()
     producer = Producer(
         id=new_id(),
         name=name.strip(),
@@ -175,7 +176,8 @@ def producer_create(
         location=location.strip() or None,
         notes=notes.strip() or None,
         created_by=user.id,
-        created_at=utcnow_iso(),
+        created_at=now,
+        updated_at=now,
     )
     db.add(producer)
     db.commit()
@@ -453,6 +455,7 @@ def drink_create(
     # nothing becomes a new tag, deduped case-insensitively.
     tag_rows = resolve_tags(db, clean_tag_names(tags.split(",")), user.id)
 
+    now = utcnow_iso()
     drink = Drink(
         id=new_id(),
         name=name.strip(),
@@ -464,7 +467,8 @@ def drink_create(
         vintage=vintage_value,
         notes=notes.strip() or None,
         created_by=user.id,
-        created_at=utcnow_iso(),
+        created_at=now,
+        updated_at=now,
     )
     drink.tags = tag_rows
     db.add(drink)

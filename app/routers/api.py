@@ -383,6 +383,7 @@ async def post_drinks(request: Request, db: Session = Depends(get_db)):
             detail="A drink with this name already exists for this producer.",
         )
 
+    stamp = created_at or utcnow_iso()
     drink = Drink(
         id=drink_id,
         name=name.strip(),
@@ -394,7 +395,8 @@ async def post_drinks(request: Request, db: Session = Depends(get_db)):
         vintage=vintage_value,
         notes=_optional_text(body, "notes"),
         created_by=user.id,
-        created_at=created_at or utcnow_iso(),
+        created_at=stamp,
+        updated_at=stamp,
     )
     drink.tags = resolve_tags(db, clean_tag_names(raw_tags), user.id)
     db.add(drink)
@@ -439,6 +441,7 @@ async def post_producers(request: Request, db: Session = Depends(get_db)):
             detail="A producer with this name already exists.",
         )
 
+    stamp = created_at or utcnow_iso()
     db.add(
         Producer(
             id=producer_id,
@@ -448,7 +451,8 @@ async def post_producers(request: Request, db: Session = Depends(get_db)):
             location=_optional_text(body, "location"),
             notes=_optional_text(body, "notes"),
             created_by=user.id,
-            created_at=created_at or utcnow_iso(),
+            created_at=stamp,
+            updated_at=stamp,
         )
     )
     db.commit()
