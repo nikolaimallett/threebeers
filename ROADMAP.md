@@ -105,9 +105,13 @@ first tags cut (see the shelf below).
 
 ## Also on the shelf (not committed scope)
 
-Deferred, available whenever: filtering the catalog / timeline by drink tag
+Deferred, available whenever: editing a drink or a producer — the catalog
+only supports creation today; filtering the catalog / timeline by drink tag
 (wanted; the first tags cut only creates, attaches, and displays); a dedicated
-tags page (the drink form is the only management surface until then). From the
+tags page (the drink form is the only management surface until then);
+suggesting existing locations for a check-in's venue — search-like
+suggestions with free text for a new one, so a new location needs no full
+add-a-location page. From the
 0.3.1 review: the double `get_session` per request, the `checkin_entries` N+1,
 the picker's DOMParser merge, splitting `offline_sync.js`; plus the
 out-of-scope notes (login rate-limiting, snapshot watermark not moving on
