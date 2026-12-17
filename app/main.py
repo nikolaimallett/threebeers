@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import inspect
@@ -30,6 +30,7 @@ from app.routers.timeline import router as timeline_router
 from app.routers.users import router as users_router
 from app.security import (
     SESSION_COOKIE_NAME,
+    SESSION_USER_STATE_KEY,
     get_session,
     issue_csrf_token,
     set_session_cookie,
@@ -40,6 +41,17 @@ STATIC_DIR = Path(__file__).parent / "static"
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 
 logger = logging.getLogger(__name__)
+
+
+def _manages_session_cookie(response: Response) -> bool:
+    """True when the response already sets or clears the session cookie —
+    login and signup set it, logout deletes it. The middleware defers to
+    those rather than refreshing on top (a refresh would resurrect the cookie
+    logout just cleared)."""
+    prefix = f"{SESSION_COOKIE_NAME}="
+    return any(
+        cookie.startswith(prefix) for cookie in response.headers.getlist("set-cookie")
+    )
 
 
 def create_app() -> FastAPI:
@@ -121,16 +133,27 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def refresh_session_cookie(request: Request, call_next):
-        """Sliding window: extend session expiry and refresh the cookie on
-        activity (flows.md: session & cookies)."""
-        response = await call_next(request)
+        """Sliding window: resolve the request's session once, extend its
+        expiry, and refresh the cookie on activity (flows.md: session &
+        cookies). The resolved user id rides on request.state so
+        get_current_user reuses it — one sessions-table touch per request,
+        not two."""
         session_id = request.cookies.get(SESSION_COOKIE_NAME)
         # Static assets never need the refresh: skip the DB round-trip.
         if session_id is None or request.url.path.startswith("/static/"):
-            return response
+            return await call_next(request)
+        user_id = None
         with app.state.session_factory() as db:
-            if get_session(db, session_id) is not None:
-                set_session_cookie(response, session_id, secure=settings.secure_cookies)
+            session = get_session(db, session_id)
+            if session is not None:
+                user_id = session.user_id
+        if user_id is not None:
+            setattr(request.state, SESSION_USER_STATE_KEY, user_id)
+        response = await call_next(request)
+        # Login, signup, and logout own the session cookie; a refresh on top
+        # would resurrect the cookie logout just cleared.
+        if user_id is not None and not _manages_session_cookie(response):
+            set_session_cookie(response, session_id, secure=settings.secure_cookies)
         return response
 
     @app.middleware("http")

@@ -16,6 +16,10 @@ from app.models import Session, User
 from app.util import new_id, to_iso, utcnow_iso
 
 SESSION_COOKIE_NAME = "threebeers_session"
+# The session middleware resolves the request's session once and stashes the
+# logged-in user's id here, so get_current_user reuses it instead of looking
+# the session up again — one sessions-table touch per request, not two.
+SESSION_USER_STATE_KEY = "session_user_id"
 SESSION_LIFETIME = timedelta(days=30)
 
 _hasher = PasswordHasher(type=Type.ID)
@@ -88,6 +92,13 @@ def get_session(db: DbSession, session_id: str) -> Session | None:
 
 
 def get_current_user(request: Request, db: DbSession) -> User | None:
+    """The logged-in user, or None. The session middleware resolves the
+    request's session once and stashes the user id on request.state; this
+    reuses it, so a request touches the sessions table once. A request the
+    middleware did not cover (no session cookie) resolves here."""
+    user_id = getattr(request.state, SESSION_USER_STATE_KEY, None)
+    if user_id is not None:
+        return db.get(User, user_id)
     session_id = request.cookies.get(SESSION_COOKIE_NAME)
     if session_id is None:
         return None
