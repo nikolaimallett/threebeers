@@ -15,7 +15,7 @@ services:
       THREEBEERS_ADMIN_USER: ${THREEBEERS_ADMIN_USER:-}
       THREEBEERS_ALLOW_SIGNUP: ${THREEBEERS_ALLOW_SIGNUP:-}
     volumes:
-      # The database, photos/, and the snapshot cache (design.md §7).
+      # The database and the snapshot cache (design.md §7).
       - threebeers-data:/data
 
 volumes:

@@ -83,22 +83,6 @@
     postProducer: async function (record) {
       return postCatalog("/api/producers", withId(record));
     },
-    postPhoto: async function (record, photo) {
-      var form = new FormData();
-      form.append("checkin_id", record.id);
-      form.append("photo_id", photo.id);
-      form.append(
-        "file",
-        new Blob([photo.bytes], { type: photo.type || "image/jpeg" }),
-        photo.name || "photo.jpg"
-      );
-      var response = await fetch("/api/photos", {
-        method: "POST",
-        headers: { "X-CSRF-Token": csrfToken() },
-        body: form,
-      });
-      return settleFrom(response);
-    },
     deleteCheckin: async function (record) {
       var response = await fetch("/api/checkins/" + encodeURIComponent(record.payload.checkin_id), {
         method: "DELETE",
@@ -162,31 +146,11 @@
   }
 
   // Queue a check-in made while offline. The drink must already be chosen (a
-  // drink_id — the picker or an offline name resolution provides it). Photo
-  // bytes ride along in the record (design.md §6).
+  // drink_id — the picker or an offline name resolution provides it).
   async function queueCheckin(form) {
     var drinkId = form.querySelector("#drink-id").value;
     if (!drinkId) {
       return false;
-    }
-    var photoInputs = form.querySelectorAll('input[name="photos"]');
-    var files = [];
-    photoInputs.forEach(function (input) {
-      if (input.files) {
-        for (var i = 0; i < input.files.length; i += 1) {
-          files.push(input.files[i]);
-        }
-      }
-    });
-    var photos = [];
-    for (var i = 0; i < files.length; i += 1) {
-      var bytes = await files[i].arrayBuffer();
-      photos.push({
-        id: newId(),
-        name: files[i].name,
-        type: files[i].type,
-        bytes: bytes,
-      });
     }
     var rating = form.querySelector('input[name="rating"]').value;
     await saveRecord({
@@ -198,7 +162,6 @@
         note: form.querySelector('textarea[name="note"]').value || null,
         venue: form.querySelector('input[name="venue"]').value || null,
         created_at: new Date().toISOString(),
-        photos: photos,
       },
       created_at: new Date().toISOString(),
       status: "pending",

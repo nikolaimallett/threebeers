@@ -5,7 +5,7 @@ release); the items below are the **0.4.0** scope.
 
 ## 0.4.0
 
-### 1. Remove the photo feature
+### 1. Remove the photo feature — landed
 
 A booze-ranking app, not a social platform. Photos carry a lot of weight — the
 `photos` table, Pillow + pillow-heif, the upload/serve machinery, the offline

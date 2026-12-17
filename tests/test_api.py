@@ -2,30 +2,13 @@
 and its deltas, the idempotent write endpoints, and their guards (session
 auth, CSRF, ownership)."""
 
-import io
-
 import pytest
-from PIL import Image
 from sqlalchemy import func, select
 
 from app.models import Checkin
-from app.photos import MAX_PHOTO_BYTES
 from app.util import new_id, utcnow_iso
 
 # --- helpers ----------------------------------------------------------------------
-
-
-def _jpeg_bytes(width=800, height=600):
-    img = Image.new("RGB", (width, height), "red")
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG")
-    return buf.getvalue()
-
-
-def _gif_bytes():
-    buf = io.BytesIO()
-    Image.new("P", (10, 10)).save(buf, format="GIF")
-    return buf.getvalue()
 
 
 @pytest.fixture
@@ -58,7 +41,6 @@ def test_api_requires_login(client):
     assert client.post("/api/checkins", json={"checkins": []}).status_code == 401
     assert client.post("/api/drinks", json={}).status_code == 401
     assert client.post("/api/producers", json={}).status_code == 401
-    assert client.post("/api/photos", data={}).status_code == 401
     assert client.delete("/api/checkins/x").status_code == 401
 
 
@@ -310,8 +292,9 @@ def test_checkins_reports_partial_success(authed, drink):
 
 
 def test_checkins_reject_a_traversal_id(authed, drink):
-    # An id that is not a UUID is refused at the door: it would otherwise ride
-    # into the photos directory name on a later upload.
+    # An id that is not a UUID is refused at the door: every catalog id is a
+    # client-generated UUIDv7 (design.md §4), and anything else would drift
+    # through every re-post.
     client, token = authed
     body = client.post(
         "/api/checkins",
@@ -320,110 +303,6 @@ def test_checkins_reject_a_traversal_id(authed, drink):
     ).json()
     assert body["accepted"] == []
     assert len(body["rejected"]) == 1
-
-
-# --- photo uploads ----------------------------------------------------------------
-
-
-def test_photos_upload(authed, drink):
-    client, token = authed
-    checkin_id = _create_checkin(client, token, drink)
-    response = client.post(
-        "/api/photos",
-        data={"checkin_id": checkin_id, "photo_id": new_id()},
-        files={"file": ("photo.jpg", _jpeg_bytes(), "image/jpeg")},
-        headers={"X-CSRF-Token": token},
-    )
-    assert response.status_code == 200
-    assert response.json()["created"] is True
-
-
-def test_photos_upload_is_idempotent(authed, drink):
-    client, token = authed
-    checkin_id = _create_checkin(client, token, drink)
-    data = {"checkin_id": checkin_id, "photo_id": new_id()}
-    files = {"file": ("photo.jpg", _jpeg_bytes(), "image/jpeg")}
-    headers = {"X-CSRF-Token": token}
-
-    first = client.post("/api/photos", data=data, files=files, headers=headers)
-    second = client.post("/api/photos", data=data, files=files, headers=headers)
-    assert first.json()["created"] is True
-    assert second.json()["created"] is False
-
-
-def test_photos_reject_an_unknown_checkin(authed):
-    client, token = authed
-    response = client.post(
-        "/api/photos",
-        data={"checkin_id": "no-such-checkin", "photo_id": new_id()},
-        files={"file": ("photo.jpg", _jpeg_bytes(), "image/jpeg")},
-        headers={"X-CSRF-Token": token},
-    )
-    assert response.status_code == 404
-
-
-def test_photos_reject_someone_elses_checkin(authed, drink, db):
-    client, token = authed
-    other = Checkin(
-        id=new_id(),
-        user_id="someone-else",
-        drink_id=drink.id,
-        rating=None,
-        note=None,
-        venue=None,
-        created_at=utcnow_iso(),
-        logged_at=utcnow_iso(),
-        deleted=0,
-    )
-    db.add(other)
-    db.commit()
-    response = client.post(
-        "/api/photos",
-        data={"checkin_id": other.id, "photo_id": new_id()},
-        files={"file": ("photo.jpg", _jpeg_bytes(), "image/jpeg")},
-        headers={"X-CSRF-Token": token},
-    )
-    assert response.status_code == 403
-
-
-def test_photos_reject_a_bad_format(authed, drink):
-    client, token = authed
-    checkin_id = _create_checkin(client, token, drink)
-    response = client.post(
-        "/api/photos",
-        data={"checkin_id": checkin_id, "photo_id": new_id()},
-        files={"file": ("photo.gif", _gif_bytes(), "image/gif")},
-        headers={"X-CSRF-Token": token},
-    )
-    assert response.status_code == 422
-
-
-def test_photos_reject_a_traversal_photo_id(authed, drink):
-    # The photo id names the file on the volume; a traversal-shaped id is
-    # refused before a byte is written, so nothing lands outside photos/.
-    client, token = authed
-    checkin_id = _create_checkin(client, token, drink)
-    response = client.post(
-        "/api/photos",
-        data={"checkin_id": checkin_id, "photo_id": "../../evil"},
-        files={"file": ("photo.jpg", _jpeg_bytes(), "image/jpeg")},
-        headers={"X-CSRF-Token": token},
-    )
-    assert response.status_code == 422
-
-
-def test_photos_reject_an_oversized_upload(authed, drink):
-    # The cap is enforced while reading: an oversized upload is refused before
-    # it is buffered whole.
-    client, token = authed
-    checkin_id = _create_checkin(client, token, drink)
-    response = client.post(
-        "/api/photos",
-        data={"checkin_id": checkin_id, "photo_id": new_id()},
-        files={"file": ("photo.jpg", b"\x00" * (MAX_PHOTO_BYTES + 1), "image/jpeg")},
-        headers={"X-CSRF-Token": token},
-    )
-    assert response.status_code == 422
 
 
 # --- drinks -----------------------------------------------------------------------

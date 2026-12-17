@@ -21,7 +21,7 @@ Flow list:
 | Core loop (M1) | check-in · create drink · create producer · search · drink detail · producer detail · check-in detail · timeline · profile |
 | Community (M4) | follow/unfollow · admin merge · Untappd import |
 | PWA (M2) | install prompt |
-| Cross-cutting | privacy model · photo lifecycle · error & edge states |
+| Cross-cutting | privacy model · error & edge states |
 
 ---
 
@@ -202,13 +202,12 @@ a drink page · the first-run CTA.
      (`design.md` §4). Shown as a **number** (e.g. "3.5") — no star widget, works with JS disabled.
    - **Note** (optional) — free text.
    - **Venue** (optional) — free text.
-   - **Photo** (optional) — multiple per check-in.
 2. Drink picker: type → search the **local catalog (FTS5)** first, then **(if online) the server**;
    merge results, **local wins on id**. Pick a drink, or choose **"Create this drink"** when nothing
    matches. **No-JS:** the picker degrades to a plain text input; on submit the server resolves the
    typed name to an existing drink, returning the form with an inline error if it doesn't match
    uniquely.
-3. Set rating, add note/venue/photo.
+3. Set rating, add note/venue.
 4. Submit.
    - **Online** → `POST /checkins/new` (HTML form) or `POST /api/checkins` (PWA batch); the check-in
      appears on the timeline.
@@ -220,8 +219,8 @@ a drink page · the first-run CTA.
 
 - **Error:** drink not found → offer **"Create this drink"** inline (jumps to the drink-creation
   flow, then returns here with the drink filled in); a drink error that keeps the typed name comes
-  back searching it once, so the right drink is a click away; photo wrong format / too large →
-  inline error, form preserved; validation error (e.g. empty drink) → inline error, form preserved.
+  back searching it once, so the right drink is a click away; validation error (e.g. empty drink) →
+  inline error, form preserved.
 - **Offline:** outbox + "queued" banner; flushes on reconnect (`design.md` §6).
 
 **Exit:** timeline showing the new check-in (or a "queued" indicator).
@@ -319,7 +318,7 @@ slug URL — `/drinks/miller-high-life` or `/producers/miller-brewing/miller-hig
 
 1. Header: drink name · producer (link) · category · style · ABV · vintage (if set) · notes.
 2. **Stats line:** check-in count + average rating (if any).
-3. Check-in list, newest first: user · rating · note · venue · photos · time. Capped, with **"load
+3. Check-in list, newest first: user · rating · note · venue · time. Capped, with **"load
    more."**
 4. **"Log a drink"** CTA → check-in form with this drink pre-filled.
 5. If merged: **"this drink was merged into [X]"** banner + link.
@@ -361,10 +360,8 @@ slug URL — `/drinks/miller-high-life` or `/producers/miller-brewing/miller-hig
 
 **Happy path:**
 
-1. Show the check-in: **drink** (link) · **user** (link) · rating · note · venue · photos · time.
-2. Photos: thumbnails in a row/grid; tap opens a larger view (lightbox).
-3. If it's **your own** check-in: **"delete"** action (soft-delete → tombstone). Photo files are
-   removed immediately on delete (see [Photo lifecycle](#photo-lifecycle)).
+1. Show the check-in: **drink** (link) · **user** (link) · rating · note · venue · time.
+2. If it's **your own** check-in: **"delete"** action (soft-delete → tombstone).
 
 **Variants:**
 
@@ -382,7 +379,7 @@ slug URL — `/drinks/miller-high-life` or `/producers/miller-brewing/miller-hig
 
 1. Show a feed of check-ins, newest first. **In M1 this is self-only** (follows don't exist yet);
    M4 widens it to **followed users + self**.
-2. Each entry: user (link) · drink (link) · rating · note · venue · photos · time.
+2. Each entry: user (link) · drink (link) · rating · note · venue · time.
 3. Tap an entry → check-in detail · tap a user → profile · tap a drink → drink detail.
 4. **"Log a drink"** CTA.
 
@@ -533,8 +530,6 @@ badge.
 
 **Notes:**
 
-- **Skip photos** — Untappd exports don't reliably include check-in photos; the import stays
-  self-contained (no fetching from Untappd's CDN).
 - **Support both JSON and CSV** — JSON is richer (comments, etc.), CSV is a fallback.
 - **Idempotency:** dedupe on Untappd's `checkin_id` when present, else on (timestamp + drink), so
   re-uploads don't duplicate.
@@ -565,8 +560,7 @@ v1 — stated explicitly so the absence is a decision, not an oversight.
 
 **Deletion:**
 
-- Deleted check-in → tombstone ("this check-in was deleted"), **photo files removed immediately**,
-  drink stats recalculate.
+- Deleted check-in → tombstone ("this check-in was deleted"), drink stats recalculate.
 - Deleted account → **keep check-ins, anonymize**: they render under a "deleted user" placeholder
   with no profile link. History and drink stats survive.
 
@@ -575,33 +569,6 @@ no user-identifying data accompanies it. Noted here so it's a recorded stance, n
 
 **No telemetry:** the app phones home for nothing; the only outbound calls are the M5 barcode lookups
 (and user-uploaded import files, which are not calls).
-
-### Photo lifecycle
-
-Cross-cutting; spans M1 (attach + upload) and M3 (offline queue), with display rules applying
-everywhere.
-
-**Stages:**
-
-1. **Attach** (check-in form): "add photo" control · multiple per check-in · accepts **JPEG/PNG/WebP
-   + HEIC** · **≤10 MB** each.
-2. **Process** (server, on upload): HEIC → **JPEG transcode** (`pillow-heif`) · **EXIF stripped** ·
-   **~500px thumbnail** via Pillow · full-size image + thumb stored on the volume, original discarded ·
-   `photos` row inserted with a client-generated id (`design.md` §4).
-3. **Queue** (offline, M3): photo bytes held client-side (**IndexedDB**) alongside the queued
-   check-in; on reconnect the check-in flushes first, then its photos upload by id
-   (`POST /api/photos`). Never silently dropped.
-4. **Display:** thumbnails + **lightbox** on timeline, drink page, check-in detail, profile.
-5. **Delete:** check-in soft-delete → tombstone hides it everywhere; **photo files and rows are
-   removed immediately** (the content is genuinely gone, matching the privacy stance).
-
-**Variants:** wrong format / too large → inline error, form preserved · stuck upload → stuck-item UI.
-
-**Notes:**
-
-- The `photos` table keeps one full-size image (`path`) plus a thumbnail (`thumb_path`), so we store
-  **transcoded JPEG only** — the original HEIC is discarded (keeping originals would be an extra column).
-- **10 MB** per photo · **~500px** thumbs · EXIF stripped.
 
 ### Error & edge states
 
@@ -620,7 +587,6 @@ Consolidated catalog — flows reference this section instead of re-describing e
 | Logout without a session | Harmless redirect to `/login` |
 | Offline check-in | Queue + "queued — will sync when connected" banner |
 | Outbox item can't flush | Mark `stuck`, surface in UI, **never drop** |
-| Photo wrong format / too large | Inline error, form preserved |
 | Server error | Friendly error page |
 | Re-post an existing id | Idempotent no-op (`accepted`) |
 

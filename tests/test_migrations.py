@@ -25,14 +25,10 @@ def test_alembic_upgrade_and_downgrade(tmp_path, monkeypatch):
 
     engine = create_engine(f"sqlite:///{db_path}")
     inspector = inspect(engine)
-    assert {
-        "users",
-        "sessions",
-        "producers",
-        "drinks",
-        "checkins",
-        "photos",
-    } <= set(inspector.get_table_names())
+    tables = set(inspector.get_table_names())
+    assert {"users", "sessions", "producers", "drinks", "checkins"} <= tables
+    # 0005 drops the photos table with the feature.
+    assert "photos" not in tables
     assert {column["name"] for column in inspector.get_columns("users")} == {
         "id",
         "username",
@@ -74,7 +70,7 @@ def test_alembic_upgrade_and_downgrade(tmp_path, monkeypatch):
 
     command.downgrade(Config("alembic.ini"), "base")
     inspector = inspect(engine)
-    assert not {"users", "sessions", "producers", "drinks", "checkins", "photos"} & set(
+    assert not {"users", "sessions", "producers", "drinks", "checkins"} & set(
         inspector.get_table_names()
     )
 

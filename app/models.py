@@ -109,18 +109,3 @@ class Checkin(Base):
     deleted: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
 
     drink: Mapped["Drink"] = relationship(back_populates="checkins")
-    photos: Mapped[list["Photo"]] = relationship(back_populates="checkin")
-
-
-class Photo(Base):
-    __tablename__ = "photos"
-
-    id: Mapped[str] = mapped_column(Text, primary_key=True)
-    checkin_id: Mapped[str] = mapped_column(ForeignKey("checkins.id"), index=True)
-    path: Mapped[str] = mapped_column(Text)
-    thumb_path: Mapped[str] = mapped_column(Text)
-    width: Mapped[int | None] = mapped_column(Integer)
-    height: Mapped[int | None] = mapped_column(Integer)
-    created_at: Mapped[str] = mapped_column(Text)
-
-    checkin: Mapped["Checkin"] = relationship(back_populates="photos")

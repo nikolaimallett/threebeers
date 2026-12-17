@@ -32,13 +32,11 @@ from app.catalog import (
 )
 from app.checkins import (
     rating_to_stored,
-    remove_checkin_photo_files,
     soft_delete_checkin,
     validate_rating,
 )
 from app.db import get_db
-from app.models import Checkin, Drink, Photo, Producer
-from app.photos import PhotoError, process_photo, read_upload_capped, store_photo
+from app.models import Checkin, Drink, Producer
 from app.security import get_current_user, verify_csrf_token
 from app.snapshot import build_snapshot, current_watermark, snapshot_watermark
 from app.util import is_valid_id, to_iso, utcnow_iso
@@ -46,7 +44,7 @@ from app.util import is_valid_id, to_iso, utcnow_iso
 router = APIRouter(prefix="/api")
 
 # Snapshot cache: one file per instance, beside the database on the volume
-# (design.md §7: /data holds threebeers.db, photos/, snapshot/).
+# (design.md §7: /data holds threebeers.db and snapshot/).
 SNAPSHOT_FILENAME = "catalog.db"
 SNAPSHOT_MEDIA_TYPE = "application/x-sqlite3"
 
@@ -269,17 +267,6 @@ def _ingest_checkin(db: Session, user, item: Any) -> tuple[str | None, str | Non
     if venue is not None and not isinstance(venue, str):
         return checkin_id, "Venue must be text."
 
-    # The batch carries photo ids; the photo rows materialize when their bytes
-    # arrive at POST /api/photos (design.md §5). Validate the ids here so a
-    # malformed batch is caught at ingest, not at upload.
-    photos = item.get("photos")
-    if photos is not None:
-        if not isinstance(photos, list) or any(
-            not isinstance(photo, dict) or not isinstance(photo.get("id"), str) or not photo["id"]
-            for photo in photos
-        ):
-            return checkin_id, "Each photo needs an id."
-
     db.add(
         Checkin(
             id=checkin_id,
@@ -308,56 +295,8 @@ def delete_checkin(request: Request, checkin_id: str, db: Session = Depends(get_
     if checkin.user_id != user.id:
         raise HTTPException(status_code=403, detail="You can only delete your own check-ins.")
     if checkin.deleted != 1:
-        photo_paths = soft_delete_checkin(db, checkin)
-        remove_checkin_photo_files(request.app.state.photos_dir, photo_paths)
+        soft_delete_checkin(db, checkin)
     return {"id": checkin.id, "deleted": True}
-
-
-# --- photos ----------------------------------------------------------------------
-
-
-@router.post("/photos")
-async def post_photos(request: Request, db: Session = Depends(get_db)):
-    """Upload one photo for a check-in, referenced by its client-generated id
-    (design.md §5). Idempotent on the photo id: a re-upload is a no-op."""
-    user = _require_user(request, db)
-    _require_csrf(request)
-    form = await request.form()
-
-    checkin_id = form.get("checkin_id", "")
-    photo_id = form.get("photo_id", "")
-    upload = form.get("file")
-    if not isinstance(checkin_id, str) or not checkin_id:
-        raise HTTPException(status_code=400, detail="checkin_id is required.")
-    if not isinstance(photo_id, str) or not photo_id:
-        raise HTTPException(status_code=400, detail="photo_id is required.")
-    if not is_valid_id(photo_id):
-        raise HTTPException(status_code=422, detail="A photo id is not valid.")
-    if upload is None or not hasattr(upload, "read"):
-        raise HTTPException(status_code=400, detail="A file is required.")
-
-    checkin = db.get(Checkin, checkin_id)
-    if checkin is None or checkin.deleted == 1:
-        raise HTTPException(status_code=404)
-    if checkin.user_id != user.id:
-        raise HTTPException(
-            status_code=403, detail="You can only add photos to your own check-ins."
-        )
-
-    # Idempotent: the photo id already exists, so this is a retry.
-    if db.get(Photo, photo_id) is not None:
-        return {"id": photo_id, "created": False}
-
-    try:
-        processed = process_photo(await read_upload_capped(upload))
-        # store_photo writes the bytes and adds the row; the containment check
-        # inside it keeps a malformed id from ever reaching a path outside the
-        # photos directory.
-        store_photo(db, request.app.state.photos_dir, checkin, photo_id, processed)
-    except PhotoError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-    db.commit()
-    return {"id": photo_id, "created": True}
 
 
 # --- drinks / producers ----------------------------------------------------------

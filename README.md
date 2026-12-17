@@ -52,8 +52,8 @@ Open <http://127.0.0.1:8000>. The container runs migrations on every start.
 ### Data and backups
 
 Everything the app writes lives in the `threebeers-data` volume, mounted at
-`/data`: the SQLite database, `photos/`, and the snapshot cache. Backups:
-stop the app and copy the volume.
+`/data`: the SQLite database and the snapshot cache. Backups: stop the app
+and copy the volume.
 
 ```sh
 docker compose stop

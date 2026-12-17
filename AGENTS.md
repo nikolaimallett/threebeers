@@ -4,7 +4,7 @@
 
 threebeers is a self-hostable app for keeping track of the drinks you drink. A
 person keeps a catalog of drinks and producers, logs check-ins (an optional
-half-step rating, note, venue, and photos), and sees a timeline and profile.
+half-step rating, note, and venue), and sees a timeline and profile.
 It is server-rendered — FastAPI + Jinja2 over SQLite (SQLAlchemy + Alembic) —
 and ships as a PWA that keeps working offline: a local SQLite-WASM catalog with
 FTS5 search, an outbox that queues check-ins / deletes / offline-created rows,
@@ -44,7 +44,7 @@ These cause crashes, data loss, or security failures if violated:
 - `app/` — the FastAPI app: `main.py` (the `create_app` factory), `routers/`
   (HTML + JSON API routes), `models.py` (SQLAlchemy), `db.py`, `config.py`, and
   the domain modules `catalog.py`, `checkins.py`, `search.py`, `snapshot.py`,
-  `photos.py`, `security.py`, `users.py`, `util.py`.
+  `security.py`, `users.py`, `util.py`.
 - `app/templates/` — Jinja2 templates; reusable components in `partials/`, HTMX
   partials suffixed `_partial.html`.
 - `app/static/` — CSS, JS, the service worker (`sw.js`), the offline stack
@@ -52,8 +52,7 @@ These cause crashes, data loss, or security failures if violated:
 - `tests/` — the pytest suite; `tests/js/` holds `node:test` cases for the pure
   JS logic (`outbox.js`).
 - `migrations/` — Alembic revisions.
-- `data/` — the runtime data volume: the database, `photos/`, and the `snapshot/`
-  cache.
+- `data/` — the runtime data volume: the database and the `snapshot/` cache.
 - `tools/` — `make_icons.py`, which regenerates the PWA icons.
 - Root docs: `design.md` (the contract), `flows.md` (per-screen flows), `UI.md`
   (UI rules), `CHANGELOG.md` (release notes).
