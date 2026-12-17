@@ -1,0 +1,9 @@
+{% if tags %}
+<ul class="pick-results">
+  {% for tag in tags %}
+  <li>
+    <button type="button" data-tag-name="{{ tag.name }}">{{ tag.name }}</button>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}

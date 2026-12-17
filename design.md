@@ -9,7 +9,7 @@ without connectivity to the server.
 ### Goals
 
 - Users track what they drink across categories: beer, cider, wine, mead, spirits, and craft pop:
-  search a catalog, add drinks, log check-ins with rating, note, venue, photo.
+  search a catalog, add drinks, log check-ins with rating, note, venue.
 - Self-hosters run one Docker container; backups = copying a volume.
 - Works as an installable PWA on iOS and Android.
 - Lookup and check-in logging work with no server connectivity.
@@ -34,11 +34,7 @@ without connectivity to the server.
 - Auth: session cookies, argon2 password hashing (`argon2-cffi`). No OAuth in v1. Sessions are stored
   server-side in a `sessions` table (§4). All state-changing requests are CSRF-protected (§10).
 - HTML interactions: HTMX for partial page updates, Alpine.js for local UI state. No JS bundler, no
-  npm, no TypeScript. Static JS files only, served from `app/static/`. Form POSTs are parsed with
-  `python-multipart`.
-- Photos: stored on the filesystem volume; thumbnails generated with Pillow. EXIF stripped on upload.
-  HEIC/HEIF uploads are accepted and transcoded to JPEG server-side via `pillow-heif` (a Pillow
-  plugin) before storing. Only the transcoded JPEG + thumbnail are kept; the original is discarded.
+  npm, no TypeScript. Static JS files only, served from `app/static/`.
 
 ### Client
 
@@ -73,7 +69,7 @@ without connectivity to the server.
   1. `catalog.db`: a SQLite database (built server-side, downloaded via the snapshot API) containing
      the drink catalog with FTS5 search indexes, queried through SQLite-WASM running in a Web
      Worker in the browser.
-  2. `outbox`: check-ins (with photo bytes) and deletes queued while offline, in IndexedDB.
+  2. `outbox`: check-ins and deletes queued while offline, in IndexedDB.
   3. `meta`: snapshot watermark and sync state, in IndexedDB.
 - The server is the source of truth. The client never resolves conflicts; append-only events with
   client-generated IDs make conflicts nearly impossible (see §6).
@@ -168,14 +164,23 @@ checkins (
                                         -- the idempotent-import dedupe key; NULL unless imported
 )
 
-photos (
+tags (
   id TEXT PRIMARY KEY,                  -- client-generated UUIDv7
-  checkin_id TEXT NOT NULL REFERENCES checkins(id),
-  path TEXT NOT NULL,                   -- volume-relative; transcoded JPEG only
-  thumb_path TEXT NOT NULL,
-  width INTEGER,
-  height INTEGER,
+  name TEXT NOT NULL,
+  name_norm TEXT NOT NULL,              -- lowercased, punctuation-stripped
+  created_by TEXT NOT NULL,             -- no FK on purpose: catalog rows survive
+                                        -- account deletion (the id dangles; §5)
   created_at TEXT NOT NULL
+)
+-- Uniqueness intent: one tag per name_norm, deduped case-insensitively in
+-- application code — the same intent producers carry. Tags attach to drinks
+-- only; producers and check-ins are not tagged. The catalog is shared, so
+-- tags are global, not per-user.
+
+drink_tags (
+  drink_id TEXT NOT NULL REFERENCES drinks(id),
+  tag_id TEXT NOT NULL REFERENCES tags(id),
+  PRIMARY KEY (drink_id, tag_id)
 )
 
 follows (
@@ -218,9 +223,10 @@ account.**
   LIKE fallback. Results are capped at 100 per section.
 - `GET /checkins/pick?q=` — drink-picker results for the check-in form: the same search engine,
   drinks only, as a fragment (capped at 10).
-- `GET /photos/{checkin_id}/{photo_file}` — serves a stored photo or thumbnail. Ids are
-  unguessable (UUIDv7) and the pages embedding photos are login-gated, so the files carry no
-  session check of their own.
+- `GET /producers/pick?q=` — producer-picker results for the drink form: the same search engine,
+  producers only, as a fragment (capped at 10).
+- `GET /tags/pick?q=` — tag suggestions for the drink form's tags field: existing tags whose
+  names contain the query, as a fragment (capped at 10).
 - `GET /manifest.webmanifest` — the PWA manifest (§8), served from the root so its install
   scope stays `/` (the manifest file itself lives in `app/static/`).
 
@@ -262,13 +268,15 @@ on client-generated ids: re-posting an existing id is an accepted no-op, so a fl
 after a dropped connection never duplicates.
 
 - `GET /api/snapshot` — full catalog snapshot as a prebuilt SQLite database file, generated on demand
-  and cached to the volume (`snapshot/catalog.db`). Schema: `drinks`, `producers` tables with live
-  rows only — merged rows are excluded and any reference to one resolves to the surviving row (drinks:
-  `active = 1`; producers have no `active` column, so live = `merged_into IS NULL`) — plus FTS5
+  and cached to the volume (`snapshot/catalog.db`). Schema: `drinks`, `producers`, and `tags` tables
+  with live rows only — merged rows are excluded and any reference to one resolves to the surviving
+  row (drinks: `active = 1`; producers have no `active` column, so live = `merged_into IS NULL`; tags
+  have neither, so every row is live) — plus FTS5
   virtual tables over (drink name, producer name, style) and (producer name), and a `meta` table. The
   FTS tables are omitted when this SQLite build lacks FTS5 and the client falls back to the LIKE
   search. Served with `ETag` (the watermark); `If-None-Match` returns `304`. A snapshot whose
-  watermark trails the database's newest `created_at` is stale and rebuilt on request. Target < 10 MB
+  watermark trails the database's newest `created_at` is stale and rebuilt on request, and so is one
+  carrying an older schema version (a snapshot cached by an earlier release). Target < 10 MB
   gzipped for 100k drinks.
 - `GET /api/changes?since=<iso8601>` — JSON delta of rows created since `since`:
   `{ "watermark": ..., "drinks": [...], "producers": [...] }`, each entry carrying an
@@ -276,21 +284,18 @@ after a dropped connection never duplicates.
   `merged`/`tombstone` ops arrive with the M4 merge tool; in 0.3.0 only `upsert` is reachable.
   `since` is required — missing or not ISO 8601 is `400`.
 - `POST /api/checkins` — accepts a batch:
-  `{ "checkins": [ {id, drink_id, rating, note, venue, created_at, photos: [{id}] } ] }`. `rating` is
+  `{ "checkins": [ {id, drink_id, rating, note, venue, created_at} ] }`. `rating` is
   a 0–5 float in 0.5 increments; the server stores it doubled as an integer half-step. `created_at`
-  is optional (defaults to now). The `photos` ids are validated at ingest, but the photo rows
-  materialize when their bytes arrive at `POST /api/photos`. Response:
+  is optional (defaults to now). Response:
   `{ "accepted": [ids], "rejected": [ {id, error} ] }` — each item is validated on its own, so a bad
   item never blocks a good one.
-- `POST /api/photos` — multipart upload (`checkin_id`, `photo_id`, `file`), referenced by a
-  client-generated photo id; idempotent on the photo id. The check-in must exist and belong to the
-  caller.
 - `POST /api/drinks`, `POST /api/producers` — same idempotent contract as check-ins (client-generated
-  ids), used when offline-created rows flush. A name that duplicates an existing row under a
-  different id is refused (`422`); the client surfaces the item as stuck rather than dropping it.
+  ids), used when offline-created rows flush. A drink body may carry `tags`: a list of names,
+  resolved to tag rows on create — a name that matches nothing becomes a new tag, deduped
+  case-insensitively. A name that duplicates an existing row under a different id is refused
+  (`422`); the client surfaces the item as stuck rather than dropping it.
 - `DELETE /api/checkins/{id}` — soft delete (sets tombstone), also queued in the outbox when offline;
-  represented in batches as `{id, deleted: true}`. Photo files and rows are removed on delete.
-  Owner-only; idempotent.
+  represented in batches as `{id, deleted: true}`. Owner-only; idempotent.
 - `GET /api/barcode/{code}` — M5: server-side proxy that queries the external source, caches, and
   returns the result. Cleaner than client-side (CORS, rate limits, key hygiene). Sends only the
   barcode string off-instance — no user-identifying data.
@@ -323,7 +328,7 @@ after a dropped connection never duplicates.
 ### Client storage (IndexedDB via the `idb` library; SQLite-WASM uses its own OPFS-backed database
 file, not IndexedDB)
 
-- `catalog.db` — SQLite-WASM database in OPFS: `drinks`, `producers`, FTS5 index. The OPFS VFS
+- `catalog.db` — SQLite-WASM database in OPFS: `drinks`, `producers`, `tags`, FTS5 index. The OPFS VFS
   refuses to install on the main thread, so the engine runs in a dedicated Web Worker
   (`catalog.worker.js`); the main-thread `catalog.js` orchestrates the refresh and proxies every
   SQLite operation over postMessage (search/inserts are asynchronous, `isReady()` is not). The VFS
@@ -335,10 +340,10 @@ file, not IndexedDB)
   fails to initialize) is therefore a plain case-insensitive substring of the name.
 - `outbox` — queued check-ins, deletes, and offline-created drinks/producers:
   `{ id, op: 'checkin'|'delete'|'drink'|'producer', payload, created_at, status: 'pending'|'sent'|'stuck', last_error }`
-  (IndexedDB). **Photo bytes are held in IndexedDB alongside the queued check-in**; on reconnect the
-  check-in flushes first, then its photos upload by id (`POST /api/photos`). An offline-created drink
-  or producer flushes through `POST /api/drinks` / `POST /api/producers` on its client-generated id
-  before any check-in that points at it.
+  (IndexedDB). An offline-created drink or producer flushes through `POST /api/drinks` /
+  `POST /api/producers` on its client-generated id before any check-in that points at it. A drink's
+  payload may carry `tags` (names); the server resolves them on flush — there is no drink-edit
+  flow, so tags only ride the creation record.
 - `meta` — snapshot watermark + ETag (IndexedDB).
 
 ### Client behavior
@@ -376,12 +381,13 @@ Single Dockerfile (python:3.12-slim base):
 
 - Install deps, copy app, run Alembic migrations on container start (`alembic upgrade head` before
   uvicorn), serve with uvicorn.
-- Volume mount: `/data` containing `threebeers.db`, `photos/`, and `snapshot/` (generated snapshot
-  cache).
+- Volume mount: `/data` containing `threebeers.db` and `snapshot/` (generated snapshot cache).
 - Config via env:
   - `THREEBEERS_SECRET_KEY` — signing key for session cookies and CSRF tokens. CSRF tokens are
     stateless HMAC-SHA256 signatures over random nonces, rendered as hidden form fields and verified
-    on every state-changing request.
+    on every state-changing request. Keep the key stable across restarts: rotating it invalidates
+    every outstanding token, including the ones in pages the client has cached — writes from those
+    pages answer 400 until the pages are refreshed.
   - `THREEBEERS_DB_PATH` (optional) — SQLite file path; defaults to `./data/threebeers.db` (the Docker
     compose file sets `/data/threebeers.db`).
   - `THREEBEERS_ADMIN_USER` (optional) — bootstraps the first admin by setting `is_admin`: on
@@ -395,7 +401,8 @@ Single Dockerfile (python:3.12-slim base):
     development needs nothing.
   - `THREEBEERS_ALLOW_SIGNUP` (optional) — signup is open by default; set this only to close signup.
 - The snapshot is rebuilt lazily when stale — its watermark (the newest catalog `created_at` it
-  contains) trails the database's — or on request when missing or unreadable; building it is a plain
+  contains) trails the database's, or it carries an older schema version — or on request when
+  missing or unreadable; building it is a plain
   SQL export, no background workers needed.
 
 docker-compose.yml: one service (the app), one named volume (`threebeers-data`, fixed name), published
@@ -418,7 +425,7 @@ signup/login (server-side `sessions` table, open signup) · account settings (di
 password) · admin password reset + account deletion + promote (minimal admin area: user list) · create
 producer/drink with category (dedupe check centralized in one routine, so a barcode criterion can be
 added later) · check-in with half-step rating/note/venue (rating optional, floor 0, number-only
-display; multiple photos) · timeline (self-only) · user profile (check-ins + unique drinks count +
+display) · timeline (self-only) · user profile (check-ins + unique drinks count +
 server-rendered activity grid) · server-side search with category filter (returns drinks + producers).
 
 **M2 — Docker + PWA**
@@ -426,14 +433,13 @@ Dockerfile · compose · manifest · service-worker shell caching · install pro
 
 **M3 — Offline**
 snapshot generation + download · SQLite-WASM local catalog + FTS5 search · changes/delta application ·
-outbox + flush · stuck-item UI · photo queueing (multiple photos; HEIC transcoded to JPEG
-server-side) · offline-created drinks/producers inserted into the local catalog on creation (sync
-reconciles by id).
+outbox + flush · stuck-item UI · offline-created drinks/producers inserted into the local catalog on
+creation (sync reconciles by id).
 
 **M4 — Community**
 follows (online-only; follower/following lists login-only) · feed (widen timeline to followed users +
 self) · merge admin tool (auto-listed worklist, detected duplicates only) · Untappd import (JSON +
-CSV, skip photos).
+CSV).
 
 **M5 — Barcode + external sources**
 barcode scanning (vendored JS lib) · external-source proxy (Open Food Facts / TTB COLA / OpenBeerDB —

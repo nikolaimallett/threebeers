@@ -83,22 +83,6 @@
     postProducer: async function (record) {
       return postCatalog("/api/producers", withId(record));
     },
-    postPhoto: async function (record, photo) {
-      var form = new FormData();
-      form.append("checkin_id", record.id);
-      form.append("photo_id", photo.id);
-      form.append(
-        "file",
-        new Blob([photo.bytes], { type: photo.type || "image/jpeg" }),
-        photo.name || "photo.jpg"
-      );
-      var response = await fetch("/api/photos", {
-        method: "POST",
-        headers: { "X-CSRF-Token": csrfToken() },
-        body: form,
-      });
-      return settleFrom(response);
-    },
     deleteCheckin: async function (record) {
       var response = await fetch("/api/checkins/" + encodeURIComponent(record.payload.checkin_id), {
         method: "DELETE",
@@ -162,31 +146,11 @@
   }
 
   // Queue a check-in made while offline. The drink must already be chosen (a
-  // drink_id — the picker or an offline name resolution provides it). Photo
-  // bytes ride along in the record (design.md §6).
+  // drink_id — the picker or an offline name resolution provides it).
   async function queueCheckin(form) {
     var drinkId = form.querySelector("#drink-id").value;
     if (!drinkId) {
       return false;
-    }
-    var photoInputs = form.querySelectorAll('input[name="photos"]');
-    var files = [];
-    photoInputs.forEach(function (input) {
-      if (input.files) {
-        for (var i = 0; i < input.files.length; i += 1) {
-          files.push(input.files[i]);
-        }
-      }
-    });
-    var photos = [];
-    for (var i = 0; i < files.length; i += 1) {
-      var bytes = await files[i].arrayBuffer();
-      photos.push({
-        id: newId(),
-        name: files[i].name,
-        type: files[i].type,
-        bytes: bytes,
-      });
     }
     var rating = form.querySelector('input[name="rating"]').value;
     await saveRecord({
@@ -198,7 +162,6 @@
         note: form.querySelector('textarea[name="note"]').value || null,
         venue: form.querySelector('input[name="venue"]').value || null,
         created_at: new Date().toISOString(),
-        photos: photos,
       },
       created_at: new Date().toISOString(),
       status: "pending",
@@ -244,9 +207,28 @@
     });
   }
 
+  // The tags field's names: comma-separated, stripped, empties dropped,
+  // deduped case-insensitively — the client-side mirror of the server's
+  // cleaning, so the queued record carries clean names. The server dedupes
+  // again on flush; this only keeps the record tidy.
+  function tagNames(raw) {
+    var seen = {};
+    var names = [];
+    raw.split(",").forEach(function (part) {
+      var name = part.trim();
+      var key = name.toLowerCase();
+      if (name && !seen[key]) {
+        seen[key] = true;
+        names.push(name);
+      }
+    });
+    return names;
+  }
+
   // Queue a drink created while offline. The producer it names may itself be
   // queued (the producer -> drink chain): the outbox flushes oldest-first, so
-  // the producer lands before the drink that points at it.
+  // the producer lands before the drink that points at it. Tags ride the
+  // creation record (design.md §6); the server resolves them on flush.
   async function queueDrink(form) {
     var abv = form.querySelector('input[name="abv"]').value.trim();
     var vintage = form.querySelector('input[name="vintage"]').value.trim();
@@ -255,8 +237,9 @@
       op: "drink",
       payload: {
         name: form.querySelector('input[name="name"]').value,
-        producer_id: form.querySelector('select[name="producer_id"]').value,
+        producer_id: form.querySelector('input[name="producer_id"]').value,
         category: form.querySelector('select[name="category"]').value,
+        tags: tagNames(form.querySelector('input[name="tags"]').value),
         style: form.querySelector('input[name="style"]').value || null,
         abv: abv === "" ? null : toNumber(abv),
         vintage: vintage === "" ? null : toNumber(vintage),
@@ -447,6 +430,24 @@
     slot.textContent = message;
   }
 
+  // The producer field's error slot, same deal as the drink field's.
+  function showProducerError(form, message) {
+    var slot = form.querySelector("#producer-error");
+    if (!slot) {
+      slot = document.createElement("span");
+      slot.id = "producer-error";
+      slot.className = "error";
+      slot.setAttribute("role", "alert");
+      var anchor = form.querySelector("#producer-pick-results");
+      if (anchor) {
+        anchor.parentNode.insertBefore(slot, anchor.nextSibling);
+      } else {
+        form.appendChild(slot);
+      }
+    }
+    slot.textContent = message;
+  }
+
   // Queue the check-in and leave for the timeline. A queue that cannot be
   // written says so in the form: posting as usual would only fail at the
   // network, offline.
@@ -537,8 +538,65 @@
     });
   }
 
-  // The drink and producer creation forms queue the same way offline: queue
-  // the row, then leave for the next form in the chain (or the timeline).
+  // The drink creation form queues offline like the others, with one step
+  // more: its producer field is a search, so a typed-but-unpicked name is
+  // resolved against the local catalog first — the offline stand-in for the
+  // server's producer_name resolution. The queue never holds a drink whose
+  // producer is unresolved.
+  function queueDrinkAndRedirect(form) {
+    queueDrink(form)
+      .then(function (id) {
+        window.location = drinkRedirect(form, id);
+      })
+      .catch(function () {
+        showProducerError(form, "The drink could not be saved.");
+      });
+  }
+
+  function wireDrinkForm() {
+    var form = document.querySelector('form[action="/drinks/new"]');
+    if (!form) {
+      return;
+    }
+    form.addEventListener("submit", function (event) {
+      if (navigator.onLine) {
+        return;
+      }
+      event.preventDefault();
+      var producerId = form.querySelector("#producer-id").value;
+      if (producerId) {
+        queueDrinkAndRedirect(form);
+        return;
+      }
+      var name = form.querySelector("#producer-search").value.trim();
+      if (!name) {
+        showProducerError(form, "Producer is required.");
+        return;
+      }
+      if (!window.catalog || !window.catalog.isReady()) {
+        showProducerError(form, "The offline catalog is not available.");
+        return;
+      }
+      window.catalog
+        .searchProducers(name)
+        .then(function (rows) {
+          if (rows.length === 1 && rows[0].id) {
+            form.querySelector("#producer-id").value = rows[0].id;
+            queueDrinkAndRedirect(form);
+          } else if (rows.length > 1) {
+            showProducerError(form, "Multiple producers match that name.");
+          } else {
+            showProducerError(form, "No producer matches that name.");
+          }
+        })
+        .catch(function () {
+          showProducerError(form, "The offline catalog is not available.");
+        });
+    });
+  }
+
+  // The producer creation form queues offline: queue the row, then leave for
+  // the next form in the chain (or the timeline).
   function wireCreateForm(selector, queue, redirect) {
     var form = document.querySelector(selector);
     if (!form) {
@@ -581,40 +639,30 @@
     });
   }
 
-  // The drink form's producer select only holds producers the server knew
-  // about when the page rendered: add the queued ones so a producer created
-  // offline can be picked, and honour a producer_id the URL names.
-  function injectQueuedProducers() {
-    var select = document.querySelector('select[name="producer_id"]');
-    if (!select) {
+  // The drink form re-opened after an offline producer creation carries the
+  // queued producer's id in the URL: fill the form from the queued record so
+  // the chain continues without a server round-trip. An online re-render
+  // already carries the name (the server resolves the id), so the filled
+  // form is left alone.
+  function fillQueuedProducerIntoDrinkForm() {
+    var search = document.getElementById("producer-search");
+    var producerId = document.getElementById("producer-id");
+    if (!search || !producerId) {
+      return;
+    }
+    var wanted = new URLSearchParams(window.location.search).get("producer_id");
+    if (!wanted || producerId.value) {
       return;
     }
     pendingRecords().then(function (records) {
-      records.forEach(function (record) {
-        if (record.op !== "producer") {
-          return;
-        }
-        var already = Array.prototype.some.call(select.options, function (option) {
-          return option.value === record.id;
-        });
-        if (already) {
-          return;
-        }
-        var option = document.createElement("option");
-        option.value = record.id;
-        option.textContent = (record.payload && record.payload.name) + " (queued)";
-        select.appendChild(option);
+      var record = records.find(function (item) {
+        return item.op === "producer" && item.id === wanted;
       });
-      var wanted = new URLSearchParams(window.location.search).get("producer_id");
-      if (!wanted || select.value) {
+      if (!record) {
         return;
       }
-      var found = Array.prototype.some.call(select.options, function (option) {
-        return option.value === wanted;
-      });
-      if (found) {
-        select.value = wanted;
-      }
+      producerId.value = record.id;
+      search.value = (record.payload && record.payload.name) || "";
     });
   }
 
@@ -639,10 +687,10 @@
         idbDb = opened;
         wireCheckinForm();
         wireDeleteForm();
-        wireCreateForm('form[action="/drinks/new"]', queueDrink, drinkRedirect);
+        wireDrinkForm();
         wireCreateForm('form[action="/producers/new"]', queueProducer, producerRedirect);
         fillQueuedDrinkIntoCheckinForm();
-        injectQueuedProducers();
+        fillQueuedProducerIntoDrinkForm();
         return render();
       })
       .catch(function () {

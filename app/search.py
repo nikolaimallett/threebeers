@@ -20,11 +20,12 @@ Recorded decisions:
 import re
 from dataclasses import dataclass
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.catalog import CATEGORIES, normalize_name
+from app.models import Tag
 
 RESULT_LIMIT = 100
 
@@ -176,3 +177,21 @@ def _search_like(db: Session, normalized: str, category: str | None) -> SearchRe
 def _escape_like(value: str) -> str:
     """Escape the LIKE wildcards so a literal query matches literally."""
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def search_tags(db: Session, query: str) -> list[Tag]:
+    """Tags whose normalized names contain the query — the drink form's
+    typeahead (flows.md: create drink). A plain substring, not FTS: tags are
+    few and short, and the field suggests, it does not search the catalog."""
+    normalized = normalize_name(query)
+    if not normalized:
+        return []
+    pattern = "%" + _escape_like(normalized) + "%"
+    return list(
+        db.scalars(
+            select(Tag)
+            .where(Tag.name_norm.like(pattern, escape="\\"))
+            .order_by(Tag.name)
+            .limit(RESULT_LIMIT)
+        )
+    )

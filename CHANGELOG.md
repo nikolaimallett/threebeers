@@ -2,6 +2,79 @@
 
 Release notes for threebeers, newest first.
 
+## 0.4.0 (2026-12-16)
+
+The catalog release: drinks carry your own tags, the producer field gets a
+search, and the photo feature is gone — a booze-ranking app, not a social
+platform.
+
+**What you can do**
+
+- Tag drinks with your own descriptors — ciders "semisweet", wines "dry",
+  beers "hoppy". The drink form's tag field suggests existing tags and lets
+  you type a new one; names dedupe case-insensitively. Tags ride the drink
+  creation offline, so they queue and sync like everything else. Filtering
+  the catalog by tag is on the shelf.
+- Pick a producer by search instead of a list that grew with the catalog.
+  The picker runs against your device's copy of the catalog, so it works
+  offline; without JS the field is a producer-name text input the server
+  resolves.
+- Photos are gone from check-ins. A device holding check-ins queued *with
+  photos* syncs them **without** the photos — the check-in itself is never
+  dropped; the bytes just have nowhere to go.
+- The pickers survive an app update: they are precached with the shell, and
+  a half-updated catalog now means no local rows, not a dead search.
+
+**For operators**
+
+- Migrations 0005 and 0006: the `photos` table is dropped, and `tags` +
+  `drink_tags` land. Docker instances get them on startup; native instances
+  run `alembic upgrade head`.
+- The runtime no longer carries Pillow or pillow-heif — the image is
+  lighter — and the `photos/` directory is no longer used.
+- No new settings.
+
+## 0.3.1 (2026-12-16)
+
+Bugfixes and hardening from using the offline release: the catalog that
+filled silently empty, check-in submits that died at the network, and a
+tighter write surface.
+
+**What you can do**
+
+- The offline catalog actually fills and searches. Two defects left it empty
+  on a first run — the usability probe rejected itself, and every named bind
+  in the worker was missing the prefix token the SQLite build wants — so
+  offline search found nothing and nothing reached the console. Both are
+  fixed: the snapshot downloads and search works, online or not.
+- Offline check-in submits stop dying at the network. Hitting Enter with no
+  drink chosen used to let the raw POST reach the network and fail; the typed
+  name now resolves against the local catalog — a unique match becomes the
+  pick and queues, and anything else answers in the form with the server's
+  own error.
+- Nothing is dropped on the recovery path: a check-in that re-posts its
+  drink now carries its photos through the retry, and the drink is posted
+  once, not twice.
+- The precache survives a write: the catalog worker and its OPFS proxy carry
+  a query string and are recognised as precache entries, so they are no
+  longer deleted from the shell cache after a form write — offline search
+  keeps working until the next online load.
+- The queued surface names what is waiting — "1 check-in and 1 drink are
+  queued" — and a mangled rating sticks as an error instead of silently
+  becoming "no rating".
+- The check-in, drink, and producer forms no longer load 440K of SQLite they
+  never use, and the picker no longer repeats the form's "create this drink"
+  hint.
+
+**For operators**
+
+- The write surface is hardened: client-supplied ids are validated as UUIDs
+  at every write (check-ins, photos, drinks, producers), photo reads are
+  capped while reading so an oversized upload is refused before it is
+  buffered, and `/api/changes` normalizes `since` — a "Z" suffix or another
+  ISO 8601 shape no longer skips rows the watermark then advances past.
+- No migrations and no new settings.
+
 ## 0.3.0 (2026-12-14)
 
 The offline release (M3): the app keeps working without a connection. Drink

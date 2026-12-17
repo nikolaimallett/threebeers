@@ -25,8 +25,6 @@
 
 {% if checkin.note %}<p>{{ checkin.note }}</p>{% endif %}
 
-{% include "partials/photo_row.html" %}
-
 {% if is_owner %}
 <form class="inline" method="post" action="/checkins/{{ checkin.id }}/delete">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

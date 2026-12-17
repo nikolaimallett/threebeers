@@ -16,7 +16,7 @@
    batch; a drink or producer queued before a check-in that points at it has
    already flushed by the time the check-in is posted. A check-in the server
    refuses because its drink is unknown re-posts that drink once and retries;
-   still failing, it is stuck. Photos upload after their check-in is accepted.
+   still failing, it is stuck.
 
    Loaded as an ES module; nothing here touches the network or a database. */
 
@@ -39,20 +39,6 @@ function checkinBody(record) {
     venue: payload.venue,
     created_at: payload.created_at,
   };
-}
-
-// Upload a check-in's photos now that it exists (design.md §6: the check-in
-// flushes first, then its photos). Resolves null on success or the first
-// error message.
-async function uploadPhotos(record, adapters) {
-  const photos = (record.payload && record.payload.photos) || [];
-  for (const photo of photos) {
-    const result = await adapters.postPhoto(record, photo);
-    if (!result || !result.ok) {
-      return (result && result.error) || "the photo did not upload";
-    }
-  }
-  return null;
 }
 
 // Sync rule (design.md §5) for a check-in the server refused: if an offline
@@ -94,20 +80,6 @@ function settle(result, record, sent, stuck, sentIds) {
   }
 }
 
-// The server has the check-in; its photos still have to arrive. Upload them
-// and settle: a photo that will not upload keeps the record stuck, and the
-// next flush re-posts the check-in (an idempotent no-op) and retries the
-// photos, so nothing is dropped and nothing is duplicated.
-async function settleCheckin(record, adapters, sent, stuck, sentIds) {
-  const photoError = await uploadPhotos(record, adapters);
-  if (photoError === null) {
-    sent.push(record.id);
-    sentIds.add(record.id);
-  } else {
-    stuck.push({ ...record, status: "stuck", last_error: photoError });
-  }
-}
-
 // Post a run of consecutive check-ins as one batch and settle each.
 async function flushCheckins(run, records, adapters, sent, stuck, sentIds) {
   const result = await adapters.postCheckins(run.map(checkinBody));
@@ -118,13 +90,15 @@ async function flushCheckins(run, records, adapters, sent, stuck, sentIds) {
   }
   for (const record of run) {
     if (accepted.has(record.id)) {
-      await settleCheckin(record, adapters, sent, stuck, sentIds);
+      sent.push(record.id);
+      sentIds.add(record.id);
     } else {
       const error = rejected.get(record.id) || "the server did not accept it";
       if (await repostDrinkThenRetry(record, records, sentIds, adapters)) {
         // The re-posted drink landed and the check-in was accepted on the
-        // retry — settle it exactly like a first-pass accept, photos and all.
-        await settleCheckin(record, adapters, sent, stuck, sentIds);
+        // retry — settle it exactly like a first-pass accept.
+        sent.push(record.id);
+        sentIds.add(record.id);
       } else {
         stuck.push({ ...record, status: "stuck", last_error: error });
       }

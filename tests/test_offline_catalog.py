@@ -12,7 +12,9 @@ import sqlite3
 
 import pytest
 
+from app.models import Tag
 from app.snapshot import build_snapshot, fts5_available
+from app.util import new_id, utcnow_iso
 
 
 def _apply_delta(connection, delta):
@@ -229,6 +231,39 @@ def test_like_fallback_finds_the_seeded_drink(db, producer, drink, tmp_path):
         connection.close()
 
 
+def test_producer_search_fts_and_like_fallback(db, producer, tmp_path):
+    """The drink form's producer picker searches the local catalog: the same
+    statements catalog.worker.js runs — an FTS prefix match, and the LIKE
+    substring fallback — over the snapshot's producers table."""
+    dest = tmp_path / "catalog.db"
+    build_snapshot(db, dest)
+
+    connection = sqlite3.connect(dest)
+    connection.row_factory = sqlite3.Row
+    try:
+        if fts5_available(db):
+            found = connection.execute(
+                "SELECT p.id, p.name, p.kind FROM producers_fts"
+                " JOIN producers p ON p.id = producers_fts.producer_id"
+                " WHERE producers_fts MATCH :match"
+                " ORDER BY bm25(producers_fts) LIMIT 100",
+                {"match": '"test"*'},
+            ).fetchall()
+            assert [(row["id"], row["name"], row["kind"]) for row in found] == [
+                (producer.id, producer.name, producer.kind)
+            ]
+        rows = connection.execute(
+            "SELECT id, name, kind FROM producers"
+            " WHERE name LIKE :pattern ESCAPE '\\'"
+            " ORDER BY name LIMIT 100",
+            {"pattern": "%est Brew%"},
+        ).fetchall()
+        assert [row["id"] for row in rows] == [producer.id]
+    finally:
+        connection.row_factory = None
+        connection.close()
+
+
 def test_snapshot_schema_has_no_liveness_columns(db, producer, drink, tmp_path):
     """The snapshot holds live rows only, so its tables carry no
     active/merged columns — local search must not reference them."""
@@ -247,3 +282,32 @@ def test_snapshot_schema_has_no_liveness_columns(db, producer, drink, tmp_path):
         connection.close()
     assert drink_columns == {"id", "name", "producer_id", "category", "style", "abv", "vintage"}
     assert producer_columns == {"id", "name", "kind", "location"}
+
+def test_tag_search_finds_the_seeded_tag(db, producer, drink, tmp_path):
+    """The drink form's tag typeahead searches the local catalog: the same
+    statement catalog.worker.js runs — a case-insensitive substring — over
+    the snapshot's tags table."""
+    db.add(
+        Tag(
+            id=new_id(),
+            name="Semisweet",
+            name_norm="semisweet",
+            created_by="seed",
+            created_at=utcnow_iso(),
+        )
+    )
+    db.commit()
+    dest = tmp_path / "catalog.db"
+    build_snapshot(db, dest)
+
+    connection = sqlite3.connect(dest)
+    try:
+        rows = connection.execute(
+            "SELECT id, name FROM tags"
+            " WHERE name LIKE :pattern ESCAPE '\\'"
+            " ORDER BY name LIMIT 100",
+            {"pattern": "%emis%"},
+        ).fetchall()
+        assert [row[1] for row in rows] == ["Semisweet"]
+    finally:
+        connection.close()

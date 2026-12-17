@@ -3,6 +3,7 @@ service worker (design.md §6)."""
 
 import json
 import re
+from pathlib import Path
 
 
 def test_manifest_route(client):
@@ -69,6 +70,19 @@ def test_precached_urls_resolve(client):
         assert url in urls, url
     for url in urls:
         assert client.get(url).status_code == 200
+
+
+def test_every_page_script_is_precached(client):
+    """A page script missing from the precache is a shell gap: it loads online
+    and fails offline (design.md §6). Every static script a template
+    references must be in the precache list."""
+    templates_dir = Path(__file__).resolve().parent.parent / "app" / "templates"
+    sw = client.get("/sw.js").text
+    block = sw.split("const PRECACHE = [", 1)[1].split("];", 1)[0]
+    urls = set(re.findall(r'"(/[^"]+)"', block))
+    for template in sorted(templates_dir.rglob("*.html")):
+        for src in re.findall(r'<script src="(/static/[^"]+)"', template.read_text()):
+            assert src in urls, f"{template.name} references {src}, which is not precached"
 
 
 def test_precache_holds_the_url_the_worker_is_spawned_at(client):

@@ -1,0 +1,13 @@
+{% if producers %}
+<ul class="pick-results">
+  {% for producer in producers %}
+  <li>
+    <button type="button"
+            data-producer-id="{{ producer.id }}"
+            data-producer-name="{{ producer.name }}">
+      {{ producer.name }} — {{ producer.kind }}
+    </button>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}

@@ -4,7 +4,7 @@
 
 threebeers is a self-hostable app for keeping track of the drinks you drink. A
 person keeps a catalog of drinks and producers, logs check-ins (an optional
-half-step rating, note, venue, and photos), and sees a timeline and profile.
+half-step rating, note, and venue), and sees a timeline and profile.
 It is server-rendered — FastAPI + Jinja2 over SQLite (SQLAlchemy + Alembic) —
 and ships as a PWA that keeps working offline: a local SQLite-WASM catalog with
 FTS5 search, an outbox that queues check-ins / deletes / offline-created rows,
@@ -32,7 +32,8 @@ These cause crashes, data loss, or security failures if violated:
 ## Commands
 
 - Install: `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]" && .venv/bin/alembic upgrade head`
-- Run: `THREEBEERS_SECRET_KEY=$(openssl rand -hex 32) .venv/bin/uvicorn app.main:create_app --factory`, then open <http://localhost:8000>
+- Run: `tools/dev` — starts the dev server in the background at <http://localhost:8000>. `tools/dev stop` stops it, `tools/dev restart` restarts it, `tools/dev status` reports whether it is running. `.py` and `.html` edits reload automatically; logs go to `data/dev-server.log`. The dev key is generated once and reused (`data/` is gitignored); rotating it between starts invalidates the CSRF tokens in pages the client has cached, and writes from them answer 400.
+- When you start the server to verify a flow, use `tools/dev` — never a raw uvicorn command — and `tools/dev stop` it when you are done. Never leave a server you started running.
 - Test (full): `.venv/bin/pytest`
 - Test (single): `.venv/bin/pytest tests/test_checkins.py::test_name`
 - JS logic tests: `node --test tests/js/`
@@ -44,7 +45,7 @@ These cause crashes, data loss, or security failures if violated:
 - `app/` — the FastAPI app: `main.py` (the `create_app` factory), `routers/`
   (HTML + JSON API routes), `models.py` (SQLAlchemy), `db.py`, `config.py`, and
   the domain modules `catalog.py`, `checkins.py`, `search.py`, `snapshot.py`,
-  `photos.py`, `security.py`, `users.py`, `util.py`.
+  `security.py`, `users.py`, `util.py`.
 - `app/templates/` — Jinja2 templates; reusable components in `partials/`, HTMX
   partials suffixed `_partial.html`.
 - `app/static/` — CSS, JS, the service worker (`sw.js`), the offline stack
@@ -52,9 +53,8 @@ These cause crashes, data loss, or security failures if violated:
 - `tests/` — the pytest suite; `tests/js/` holds `node:test` cases for the pure
   JS logic (`outbox.js`).
 - `migrations/` — Alembic revisions.
-- `data/` — the runtime data volume: the database, `photos/`, and the `snapshot/`
-  cache.
-- `tools/` — `make_icons.py`, which regenerates the PWA icons.
+- `data/` — the runtime data volume: the database and the `snapshot/` cache.
+- `tools/` — `dev`, which runs and stops the dev server; `make_icons.py`, which regenerates the PWA icons.
 - Root docs: `design.md` (the contract), `flows.md` (per-screen flows), `UI.md`
   (UI rules), `CHANGELOG.md` (release notes).
 
@@ -109,6 +109,41 @@ changes; use `git stash push -- <paths>` or compare against a clean checkout
 **Never commit before you are sure a feature is working.** Confirm it first —
 tests pass and the flow actually runs in the browser — then commit. Do not cut a
 release commit while the milestone it ships is still broken.
+
+### Commit messages
+
+Strict format, no deliberation: `type: subject` — one line, nothing else. No
+scopes, no other prefixes.
+
+Types:
+
+- `feat:` a new user-facing feature
+- `fix:` a bugfix
+- `chore:` maintenance — tooling, config, releases, recurring tasks
+- `docs:` documentation-only changes
+- `test:` tests only
+- `refactor:` a code change with no behavior change
+
+The subject is lowercase, imperative mood ("add picker search", not "added
+picker search"), no trailing period, 50 characters or fewer. When two types
+fit, prefer the more specific one — a bugfix in feature code is still `fix:`.
+
+The body is optional. When a commit needs more than the subject, leave a blank
+line and then explain *why*, not *what*; wrap at 72 characters.
+
+Release commits are chores: `chore: cut the 0.4.0 release`.
+
+Examples:
+
+```
+feat: add custom tags on drinks
+fix: keep the dev key stable across restarts
+docs: record the settled 0.4.0 decisions
+test: cover the stuck-outbox re-post case
+chore: cut the 0.4.0 release
+```
+
+This applies to new commits; do not rewrite history to match.
 
 ## Scoped guides
 

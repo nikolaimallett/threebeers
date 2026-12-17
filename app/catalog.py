@@ -9,12 +9,14 @@ call the same routine and the M5 barcode criterion is a one-place change
 
 import math
 import re
+from collections.abc import Iterable
 from datetime import UTC, datetime
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import Checkin, Drink, Producer
+from app.models import Checkin, Drink, Producer, Tag
+from app.util import new_id, utcnow_iso
 
 CATEGORIES = ("beer", "cider", "wine", "mead", "spirits", "pop")
 PRODUCER_KINDS = (
@@ -54,14 +56,6 @@ def name_slug(name: str) -> str:
     mapping is injective and needs no stored column. Idempotent on an
     already-normalized name, so it works on raw names and name_norm alike."""
     return normalize_name(name).replace(" ", "-")
-
-
-def live_producers(db: Session) -> list[Producer]:
-    """Producers offered for selection: live rows only (merged_into IS NULL —
-    producers have no active column), sorted by name."""
-    return list(
-        db.scalars(select(Producer).where(Producer.merged_into.is_(None)).order_by(Producer.name))
-    )
 
 
 def find_duplicate_drink(db: Session, producer_id: str, name_norm: str) -> Drink | None:
@@ -111,6 +105,57 @@ def find_live_producer_by_slug(db: Session, slug: str) -> Producer | None:
             Producer.merged_into.is_(None),
         )
     )
+
+
+def find_live_producer_by_name(db: Session, name_norm: str) -> Producer | None:
+    """The live producer with this normalized name — at most one (the dedupe
+    rule), so the drink form's typed-name fallback never has an ambiguity
+    branch (flows.md: create drink)."""
+    return db.scalar(
+        select(Producer).where(
+            Producer.name_norm == name_norm,
+            Producer.merged_into.is_(None),
+        )
+    )
+
+
+# --- tags ----------------------------------------------------------------------
+
+
+def clean_tag_names(names: Iterable[str]) -> list[str]:
+    """The tag names of a submission: stripped, empties dropped (a name that
+    normalizes to nothing carries no descriptor), deduped case-insensitively,
+    order preserved."""
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for name in names:
+        stripped = name.strip()
+        normalized = normalize_name(stripped)
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            cleaned.append(stripped)
+    return cleaned
+
+
+def resolve_tags(db: Session, names: list[str], created_by: str) -> list[Tag]:
+    """Resolve tag names to rows, creating the ones that do not exist yet:
+    one tag per normalized name (the same dedupe intent producers carry), so
+    a suggested-and-typed name that matches nothing becomes a new tag."""
+    tags: list[Tag] = []
+    for name in names:
+        normalized = normalize_name(name)
+        tag = db.scalar(select(Tag).where(Tag.name_norm == normalized))
+        if tag is None:
+            tag = Tag(
+                id=new_id(),
+                name=name.strip(),
+                name_norm=normalized,
+                created_by=created_by,
+                created_at=utcnow_iso(),
+            )
+            db.add(tag)
+        tags.append(tag)
+    return tags
 
 
 # --- drink page stats ----------------------------------------------------------------

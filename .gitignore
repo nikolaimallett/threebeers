@@ -155,7 +155,7 @@ activemq-data/
 env/
 venv/
 
-# threebeers local data (SQLite db, photos, snapshot cache)
+# threebeers local data (SQLite db, snapshot cache)
 /data/
 ENV/
 env.bak/

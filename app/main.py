@@ -60,7 +60,7 @@ def create_app() -> FastAPI:
         # Fail fast with a clear message when the schema is missing:
         # migrations run before the server starts (§7), and a raw "no such
         # table" OperationalError mid-request is baffling on first run.
-        expected = {"users", "sessions", "producers", "drinks", "checkins", "photos"}
+        expected = {"users", "sessions", "producers", "drinks", "checkins", "tags"}
         missing = expected - set(inspect(app.state.engine).get_table_names())
         if missing:
             raise RuntimeError(
@@ -77,10 +77,6 @@ def create_app() -> FastAPI:
     app.state.settings = settings
     app.state.engine = make_engine(settings)
     app.state.session_factory = make_session_factory(app.state.engine)
-    # Photos live on the volume beside the database (design.md §7: the
-    # /data volume holds threebeers.db, photos/, snapshot/).
-    app.state.photos_dir = Path(settings.db_path).parent / "photos"
-    app.state.photos_dir.mkdir(parents=True, exist_ok=True)
     # The catalog snapshot cache (design.md §5, §7): one prebuilt SQLite file,
     # rebuilt on request when its watermark trails the database's. The lock
     # serializes builds so concurrent requests never interleave a write.
