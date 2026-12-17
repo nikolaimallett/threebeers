@@ -21,13 +21,11 @@
 
   <label class="field">
     <span>Producer</span>
-    <select name="producer_id" required>
-      <option value="">— pick a producer —</option>
-      {% for p in producers %}
-      <option value="{{ p.id }}" {% if p.id == producer_id %}selected{% endif %}>{{ p.name }}</option>
-      {% endfor %}
-    </select>
-    {% if errors.producer_id %}<span class="error" role="alert">{{ errors.producer_id }}</span>{% endif %}
+    <input type="hidden" name="producer_id" id="producer-id" value="{{ producer_id }}">
+    <input type="text" name="producer_name" id="producer-search" value="{{ producer_name }}"
+           placeholder="Search the catalog" autocomplete="off">
+    <div id="producer-pick-results"></div>
+    {% if errors.producer %}<span class="error" id="producer-error" role="alert">{{ errors.producer }}</span>{% endif %}
     <small>Can't find yours? <a href="/producers/new?return_to=/drinks/new">Create a new producer</a></small>
   </label>
 
@@ -68,5 +66,6 @@
 </form>
 <script src="/static/js/offline/idb.js" defer></script>
 <script src="/static/js/offline/catalog.js" defer></script>
+<script src="/static/js/producer_picker.js" defer></script>
 <script src="/static/js/offline/offline_sync.js" defer></script>
 {% endblock %}

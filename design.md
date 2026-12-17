@@ -204,6 +204,8 @@ account.**
   LIKE fallback. Results are capped at 100 per section.
 - `GET /checkins/pick?q=` — drink-picker results for the check-in form: the same search engine,
   drinks only, as a fragment (capped at 10).
+- `GET /producers/pick?q=` — producer-picker results for the drink form: the same search engine,
+  producers only, as a fragment (capped at 10).
 - `GET /manifest.webmanifest` — the PWA manifest (§8), served from the root so its install
   scope stays `/` (the manifest file itself lives in `app/static/`).
 

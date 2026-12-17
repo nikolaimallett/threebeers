@@ -18,8 +18,8 @@ from app.catalog import (
     find_duplicate_drink,
     find_duplicate_producer,
     find_live_drink_by_slug,
+    find_live_producer_by_name,
     find_live_producer_by_slug,
-    live_producers,
     normalize_name,
     producer_checkin_stats,
     validate_abv,
@@ -31,6 +31,7 @@ from app.catalog import (
 from app.checkins import PAGE_SIZE, checkin_entries
 from app.db import get_db
 from app.models import Checkin, Drink, Producer
+from app.search import search_catalog
 from app.security import get_current_user, verify_csrf_token
 from app.util import new_id, parse_page, utcnow_iso
 
@@ -43,6 +44,10 @@ _RETURN_TO_DRINK_FORM = "/drinks/new"
 # The handoff the check-in form offers to drink creation ("create this
 # drink", flows.md: check-in): come back with the drink filled in.
 _RETURN_TO_CHECKIN_FORM = "/checkins/new"
+
+# The picker shows a shortlist, not the full search page (which caps at
+# search.RESULT_LIMIT).
+PICK_LIMIT = 10
 
 # Ids are UUIDv7 strings (util.new_id); a ref that has that shape is an id,
 # anything else is a name slug (design.md §5). A name that happens to look
@@ -178,6 +183,18 @@ def producer_create(
     return RedirectResponse(f"/producers/{producer.id}", status_code=303)
 
 
+@router.get("/producers/pick")
+def producers_pick(request: Request, db: Session = Depends(get_db), q: str = ""):
+    """Picker results for the drink form: the same search engine as
+    /search, producers only, as a fragment (flows.md: create drink)."""
+    results = search_catalog(db, q)
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "partials/producer_pick_partial.html",
+        {"producers": results.producers[:PICK_LIMIT]},
+    )
+
+
 @router.get("/producers/{ref}")
 def producer_detail(request: Request, ref: str, db: Session = Depends(get_db)):
     """The producer page, addressed by id or by name slug (design.md §5)."""
@@ -258,11 +275,11 @@ def drinks_index(request: Request, db: Session = Depends(get_db)):
 def _render_drink_form(
     request: Request,
     user,
-    db: Session,
     *,
     errors: dict[str, str] | None = None,
     name: str = "",
     producer_id: str = "",
+    producer_name: str = "",
     category: str = "",
     style: str = "",
     abv: str = "",
@@ -278,8 +295,8 @@ def _render_drink_form(
             "user": user,
             "errors": errors or {},
             "name": name,
-            "producers": live_producers(db),
             "producer_id": producer_id,
+            "producer_name": producer_name,
             "categories": CATEGORIES,
             "category": category,
             "style": style,
@@ -305,8 +322,23 @@ def drink_form(
         return RedirectResponse("/login?next=/drinks/new", status_code=303)
     if return_to != _RETURN_TO_CHECKIN_FORM:
         return_to = ""
+    # The producer handoff names the producer by id; the form pre-fills its
+    # name. A stale or tampered id is ignored: the form opens fresh rather
+    # than erroring on a link the user didn't consciously follow.
+    producer_name = ""
+    if producer_id:
+        producer = db.get(Producer, producer_id)
+        if producer is not None and producer.merged_into is None:
+            producer_name = producer.name
+        else:
+            producer_id = ""
     return _render_drink_form(
-        request, user, db, producer_id=producer_id, name=name, return_to=return_to
+        request,
+        user,
+        producer_id=producer_id,
+        producer_name=producer_name,
+        name=name,
+        return_to=return_to,
     )
 
 
@@ -316,6 +348,7 @@ def drink_create(
     db: Session = Depends(get_db),
     name: str = Form(""),
     producer_id: str = Form(""),
+    producer_name: str = Form(""),
     category: str = Form(""),
     style: str = Form(""),
     abv: str = Form(""),
@@ -339,9 +372,23 @@ def drink_create(
     if (error := validate_category(category)) is not None:
         errors["category"] = error
 
-    producer = db.get(Producer, producer_id) if producer_id else None
-    if producer is None or producer.merged_into is not None:
-        errors["producer_id"] = "Pick a producer."
+    producer = None
+    if producer_id:
+        # The picker (or a pre-filled link) names the producer directly; a
+        # stale/merged id is an error, not a silent fallback.
+        candidate = db.get(Producer, producer_id)
+        if candidate is not None and candidate.merged_into is None:
+            producer = candidate
+        else:
+            errors["producer"] = "That producer doesn't exist."
+    elif producer_name.strip():
+        # No-JS fallback: resolve the typed name. Producer names are deduped,
+        # so a name matches at most one live producer — no ambiguity branch.
+        producer = find_live_producer_by_name(db, normalize_name(producer_name))
+        if producer is None:
+            errors["producer"] = "No producer matches that name."
+    else:
+        errors["producer"] = "Producer is required."
 
     abv_value: float | None = None
     if abv.strip():
@@ -366,6 +413,7 @@ def drink_create(
     preserved = {
         "name": name,
         "producer_id": producer_id,
+        "producer_name": producer_name,
         "category": category,
         "style": style,
         "abv": abv,
@@ -374,14 +422,14 @@ def drink_create(
         "return_to": return_to,
     }
     if errors:
-        return _render_drink_form(request, user, db, errors=errors, **preserved)
+        return _render_drink_form(request, user, errors=errors, **preserved)
 
     normalized = normalize_name(name)
     duplicate = find_duplicate_drink(db, producer.id, normalized)
     if duplicate is not None:
         # Dedupe intent: one active drink per (producer, name_norm) —
         # creation is blocked, the existing row is offered instead.
-        return _render_drink_form(request, user, db, duplicate=duplicate, **preserved)
+        return _render_drink_form(request, user, duplicate=duplicate, **preserved)
 
     drink = Drink(
         id=new_id(),

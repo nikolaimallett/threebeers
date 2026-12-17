@@ -56,14 +56,6 @@ def name_slug(name: str) -> str:
     return normalize_name(name).replace(" ", "-")
 
 
-def live_producers(db: Session) -> list[Producer]:
-    """Producers offered for selection: live rows only (merged_into IS NULL —
-    producers have no active column), sorted by name."""
-    return list(
-        db.scalars(select(Producer).where(Producer.merged_into.is_(None)).order_by(Producer.name))
-    )
-
-
 def find_duplicate_drink(db: Session, producer_id: str, name_norm: str) -> Drink | None:
     """The ONE dedupe routine for drinks: one active drink per
     (producer, name_norm), enforced in application code (design.md §4)."""
@@ -108,6 +100,18 @@ def find_live_producer_by_slug(db: Session, slug: str) -> Producer | None:
     return db.scalar(
         select(Producer).where(
             func.replace(Producer.name_norm, " ", "-") == slug,
+            Producer.merged_into.is_(None),
+        )
+    )
+
+
+def find_live_producer_by_name(db: Session, name_norm: str) -> Producer | None:
+    """The live producer with this normalized name — at most one (the dedupe
+    rule), so the drink form's typed-name fallback never has an ambiguity
+    branch (flows.md: create drink)."""
+    return db.scalar(
+        select(Producer).where(
+            Producer.name_norm == name_norm,
             Producer.merged_into.is_(None),
         )
     )

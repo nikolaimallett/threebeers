@@ -219,6 +219,38 @@ function searchDrinks(query, category) {
   );
 }
 
+// Producer search for the drink form's picker (flows.md: create drink): the
+// same engines over producers_fts — prefix-token FTS, LIKE fallback. The
+// snapshot's producers table carries id, name, kind, location; the picker
+// shows name and kind.
+function searchProducers(query) {
+  if (!db || !query || !query.trim()) {
+    return [];
+  }
+  var match = ftsMatch(query);
+  if (!match || !ftsAvailable()) {
+    return (
+      db.exec({
+        sql: "SELECT id, name, kind FROM producers" +
+             " WHERE name LIKE :pattern ESCAPE '\\' " +
+             "ORDER BY name LIMIT " + SEARCH_LIMIT,
+        bind: { ":pattern": "%" + escapeLike(query.trim()) + "%" },
+        rowMode: "object",
+      }) || []
+    );
+  }
+  return (
+    db.exec({
+      sql: "SELECT p.id, p.name, p.kind FROM producers_fts" +
+           " JOIN producers p ON p.id = producers_fts.producer_id" +
+           " WHERE producers_fts MATCH :match " +
+           "ORDER BY bm25(producers_fts) LIMIT " + SEARCH_LIMIT,
+      bind: { ":match": match },
+      rowMode: "object",
+    }) || []
+  );
+}
+
 // --- offline creation (design.md §6: inserted on creation, synced by id) --
 
 // `hasFts` may be passed in when the caller already probed it (a delta
@@ -318,6 +350,8 @@ self.addEventListener("message", function (event) {
       reply({ ok: true });
     } else if (msg.type === "search") {
       reply({ rows: searchDrinks(msg.query, msg.category) });
+    } else if (msg.type === "searchProducers") {
+      reply({ rows: searchProducers(msg.query) });
     } else if (msg.type === "insertDrink") {
       upsertDrink(db, msg.drink);
       reply({ ok: true });

@@ -40,7 +40,7 @@ photo queue — for a feature the product does not need.
 photos* will sync those check-ins **without** the photos. The outbox never drops
 the check-in itself — the bytes just have nowhere to go.
 
-### 2. Producer selection → search
+### 2. Producer selection → search — landed
 
 The drink form's producer `<select>` renders every producer: unwieldy as the
 catalog grows, and stale or empty offline. Replace it with a search.

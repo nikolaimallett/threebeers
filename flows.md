@@ -241,15 +241,18 @@ a drink page · the first-run CTA.
    found → surface **"this already exists — use it instead?"** and offer to jump straight to
    check-in with that drink. The dedupe check is centralized in one routine so a barcode criterion can
    be added later without rework (M5).
-3. Producer: pick an existing one, or **"create a new producer"** (jumps to producer creation,
-   returns here filled in).
+3. Producer: a search picker — type → search the **local catalog (FTS5)** first, then **(if
+   online) the server**; merge results, **local wins on id**. Pick one, or **"create a new
+   producer"** (jumps to producer creation, returns here filled in). **No-JS:** the picker
+   degrades to a plain text input; on submit the server resolves the typed name — producer names
+   are deduped, so a name matches at most one producer.
 4. Submit → drink created (`name_norm` computed) → return to check-in with the drink filled in (or
    the drink page).
 
 **Variants:**
 
-- **Error:** duplicate found → use-instead prompt; producer missing → create inline; validation error
-  → form preserved.
+- **Error:** duplicate found → use-instead prompt; producer name matches nothing → inline error,
+  form preserved; validation error → form preserved.
 
 **Exit:** back in the check-in flow (drink filled), or on the new drink's page.
 
@@ -272,7 +275,7 @@ a drink page · the first-run CTA.
 
 ### Search (M1)
 
-**Engine (shared by both surfaces):** FTS5 over two indexes — **drinks** (name, producer name, style)
+**Engine (shared by every surface):** FTS5 over two indexes — **drinks** (name, producer name, style)
 and **producers** (name) — plus a normalized-substring **LIKE** fallback if FTS5 fails to initialize
 (`design.md` §6). FTS matches each typed token as a **prefix** query — "mill" finds "Miller Lite" —
 so partial names work.
@@ -293,6 +296,9 @@ so partial names work.
 
 **Surface 2 — check-in drink picker** (covered under [Check-in](#check-in-m1)): local FTS5 first,
 then server if online, merge with local-wins-on-id. Same engine, different shell.
+
+**Surface 3 — drink form producer picker** (covered under [Create drink](#create-drink-m1)): local
+FTS5 first, then server if online, merge with local-wins-on-id. Same engine, different shell.
 
 **Variants:**
 
