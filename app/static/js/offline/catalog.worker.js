@@ -251,6 +251,24 @@ function searchProducers(query) {
   );
 }
 
+// Tag suggestions for the drink form's tags field (flows.md: create drink):
+// a plain case-insensitive substring of the name. Tags carry no FTS index —
+// they are few and short, and the field suggests, it does not search.
+function searchTags(query) {
+  if (!db || !query || !query.trim()) {
+    return [];
+  }
+  return (
+    db.exec({
+      sql: "SELECT id, name FROM tags" +
+           " WHERE name LIKE :pattern ESCAPE '\\' " +
+           "ORDER BY name LIMIT " + SEARCH_LIMIT,
+      bind: { ":pattern": "%" + escapeLike(query.trim()) + "%" },
+      rowMode: "object",
+    }) || []
+  );
+}
+
 // --- offline creation (design.md §6: inserted on creation, synced by id) --
 
 // `hasFts` may be passed in when the caller already probed it (a delta
@@ -352,6 +370,8 @@ self.addEventListener("message", function (event) {
       reply({ rows: searchDrinks(msg.query, msg.category) });
     } else if (msg.type === "searchProducers") {
       reply({ rows: searchProducers(msg.query) });
+    } else if (msg.type === "searchTags") {
+      reply({ rows: searchTags(msg.query) });
     } else if (msg.type === "insertDrink") {
       upsertDrink(db, msg.drink);
       reply({ ok: true });

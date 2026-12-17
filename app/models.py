@@ -2,10 +2,12 @@
 
 from sqlalchemy import (
     CheckConstraint,
+    Column,
     Float,
     ForeignKey,
     Integer,
     MetaData,
+    Table,
     Text,
     text,
 )
@@ -91,6 +93,28 @@ class Drink(Base):
 
     producer: Mapped["Producer"] = relationship(back_populates="drinks")
     checkins: Mapped[list["Checkin"]] = relationship(back_populates="drink")
+    tags: Mapped[list["Tag"]] = relationship(secondary="drink_tags")
+
+
+class Tag(Base):
+    __tablename__ = "tags"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(Text)
+    name_norm: Mapped[str] = mapped_column(Text)
+    # No FK on purpose — see Producer.created_by.
+    created_by: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[str] = mapped_column(Text)
+
+
+# The drink <-> tag join: many-to-many, tags attach to drinks only
+# (design.md §4). The composite primary key is the pair.
+drink_tags = Table(
+    "drink_tags",
+    Base.metadata,
+    Column("drink_id", ForeignKey("drinks.id"), primary_key=True),
+    Column("tag_id", ForeignKey("tags.id"), primary_key=True),
+)
 
 
 class Checkin(Base):

@@ -8,6 +8,10 @@ when the database's newest ``created_at`` has moved past it, the snapshot is
 rebuilt on request. No background workers, no write counters (design.md §7).
 
 Raw SQL lives here and in the Alembic migrations only (design.md §10).
+
+The schema carries a version: a snapshot cached by an older release is stale
+by definition and rebuilt on request, even when its watermark has not moved
+(design.md §5, §7). v1: drinks + producers (+ FTS). v2: adds tags.
 """
 
 import os
@@ -18,6 +22,8 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.util import utcnow_iso
+
+SCHEMA_VERSION = "2"
 
 # The snapshot schema mirrors the columns the offline catalog needs: the live
 # catalog rows plus the FTS5 indexes the local search runs against. Internal
@@ -37,6 +43,10 @@ CREATE TABLE drinks (
   style TEXT,
   abv REAL,
   vintage INTEGER
+);
+CREATE TABLE tags (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL
 );
 CREATE TABLE meta (
   key TEXT PRIMARY KEY,
@@ -64,6 +74,15 @@ _LIVE_PRODUCERS = """
 SELECT id, name, kind, location
 FROM producers
 WHERE merged_into IS NULL
+ORDER BY id
+"""
+
+# Tags have no liveness columns (no merges, no active flag): every row is
+# live. The local catalog carries them so the drink form's tag typeahead
+# suggests offline too (design.md §6).
+_LIVE_TAGS = """
+SELECT id, name
+FROM tags
 ORDER BY id
 """
 
@@ -104,20 +123,34 @@ def current_watermark(db: Session) -> str:
     return max(candidates) if candidates else ""
 
 
-def snapshot_watermark(snapshot_path: Path) -> str | None:
-    """The watermark a built snapshot carries, or None when the file is
+def _meta_value(snapshot_path: Path, key: str) -> str | None:
+    """One value from a built snapshot's meta table, or None when the file is
     missing or unreadable — both mean "rebuild"."""
     if not snapshot_path.is_file():
         return None
     try:
         connection = sqlite3.connect(snapshot_path)
         try:
-            row = connection.execute("SELECT value FROM meta WHERE key = 'watermark'").fetchone()
+            row = connection.execute(
+                "SELECT value FROM meta WHERE key = ?", (key,)
+            ).fetchone()
         finally:
             connection.close()
     except sqlite3.Error:
         return None
     return row[0] if row else None
+
+
+def snapshot_watermark(snapshot_path: Path) -> str | None:
+    """The watermark a built snapshot carries, or None when the file is
+    missing or unreadable — both mean "rebuild"."""
+    return _meta_value(snapshot_path, "watermark")
+
+
+def snapshot_schema_version(snapshot_path: Path) -> str | None:
+    """The schema version a built snapshot carries, or None when the file is
+    missing or unreadable — both mean "rebuild"."""
+    return _meta_value(snapshot_path, "schema_version")
 
 
 def build_snapshot(db: Session, snapshot_path: Path) -> str:
@@ -150,6 +183,11 @@ def build_snapshot(db: Session, snapshot_path: Path) -> str:
             " VALUES (?, ?, ?, ?, ?, ?, ?)",
             drinks,
         )
+        tags = db.execute(text(_LIVE_TAGS)).all()
+        connection.executemany(
+            "INSERT INTO tags (id, name) VALUES (?, ?)",
+            tags,
+        )
         if use_fts:
             connection.executemany(
                 "INSERT INTO drinks_fts (drink_id, name, producer_name, style)"
@@ -166,7 +204,7 @@ def build_snapshot(db: Session, snapshot_path: Path) -> str:
                 ("watermark", watermark),
                 ("built_at", utcnow_iso()),
                 ("fts", "1" if use_fts else "0"),
-                ("schema_version", "1"),
+                ("schema_version", SCHEMA_VERSION),
             ],
         )
         connection.commit()

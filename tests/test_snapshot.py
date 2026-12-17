@@ -3,14 +3,15 @@ watermark that drives staleness, and the FTS5-optional indexes."""
 
 import sqlite3
 
-from app.models import Drink
+from app.models import Drink, Tag
 from app.snapshot import (
+    SCHEMA_VERSION,
     build_snapshot,
     current_watermark,
     fts5_available,
     snapshot_watermark,
 )
-from app.util import new_id
+from app.util import new_id, utcnow_iso
 
 
 def _snapshot_rows(path, query, params=()):
@@ -40,6 +41,25 @@ def test_build_snapshot_writes_live_rows(db, producer, drink, tmp_path):
     assert _snapshot_rows(dest, "SELECT id FROM producers") == [(producer.id,)]
     meta = dict(_snapshot_rows(dest, "SELECT key, value FROM meta"))
     assert meta["watermark"] == watermark
+
+
+def test_build_snapshot_carries_tags(db, producer, drink, tmp_path):
+    # The local catalog carries tags, so the drink form's tag typeahead can
+    # suggest offline too (design.md §6).
+    db.add(
+        Tag(
+            id=new_id(),
+            name="Semisweet",
+            name_norm="semisweet",
+            created_by="seed",
+            created_at=utcnow_iso(),
+        )
+    )
+    db.commit()
+    dest = tmp_path / "catalog.db"
+    build_snapshot(db, dest)
+
+    assert _snapshot_rows(dest, "SELECT name FROM tags") == [("Semisweet",)]
 
 
 def test_build_snapshot_empty_catalog(db, tmp_path):
@@ -74,6 +94,13 @@ def test_snapshot_watermark_roundtrips(db, producer, drink, tmp_path):
     dest = tmp_path / "catalog.db"
     watermark = build_snapshot(db, dest)
     assert snapshot_watermark(dest) == watermark
+
+
+def test_snapshot_schema_version_roundtrips(db, producer, drink, tmp_path):
+    dest = tmp_path / "catalog.db"
+    build_snapshot(db, dest)
+    meta = dict(_snapshot_rows(dest, "SELECT key, value FROM meta"))
+    assert meta["schema_version"] == SCHEMA_VERSION
 
 
 def test_snapshot_watermark_missing_file(tmp_path):

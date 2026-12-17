@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.catalog import (
     CATEGORIES,
     PRODUCER_KINDS,
+    clean_tag_names,
     drink_checkin_stats,
     find_duplicate_drink,
     find_duplicate_producer,
@@ -22,6 +23,7 @@ from app.catalog import (
     find_live_producer_by_slug,
     normalize_name,
     producer_checkin_stats,
+    resolve_tags,
     validate_abv,
     validate_category,
     validate_kind,
@@ -31,7 +33,7 @@ from app.catalog import (
 from app.checkins import PAGE_SIZE, checkin_entries
 from app.db import get_db
 from app.models import Checkin, Drink, Producer
-from app.search import search_catalog
+from app.search import search_catalog, search_tags
 from app.security import get_current_user, verify_csrf_token
 from app.util import new_id, parse_page, utcnow_iso
 
@@ -195,6 +197,17 @@ def producers_pick(request: Request, db: Session = Depends(get_db), q: str = "")
     )
 
 
+@router.get("/tags/pick")
+def tags_pick(request: Request, db: Session = Depends(get_db), q: str = ""):
+    """Suggestion results for the drink form's tags field: existing tags
+    whose names contain the query, as a fragment (flows.md: create drink)."""
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "partials/tag_pick_partial.html",
+        {"tags": search_tags(db, q)[:PICK_LIMIT]},
+    )
+
+
 @router.get("/producers/{ref}")
 def producer_detail(request: Request, ref: str, db: Session = Depends(get_db)):
     """The producer page, addressed by id or by name slug (design.md §5)."""
@@ -285,6 +298,7 @@ def _render_drink_form(
     abv: str = "",
     vintage: str = "",
     notes: str = "",
+    tags: str = "",
     return_to: str = "",
     duplicate: Drink | None = None,
 ) -> Response:
@@ -303,6 +317,7 @@ def _render_drink_form(
             "abv": abv,
             "vintage": vintage,
             "notes": notes,
+            "tags": tags,
             "return_to": return_to,
             "duplicate": duplicate,
         },
@@ -354,6 +369,7 @@ def drink_create(
     abv: str = Form(""),
     vintage: str = Form(""),
     notes: str = Form(""),
+    tags: str = Form(""),
     return_to: str = Form(""),
     csrf_token: str = Form(""),
 ):
@@ -419,6 +435,7 @@ def drink_create(
         "abv": abv,
         "vintage": vintage,
         "notes": notes,
+        "tags": tags,
         "return_to": return_to,
     }
     if errors:
@@ -430,6 +447,11 @@ def drink_create(
         # Dedupe intent: one active drink per (producer, name_norm) —
         # creation is blocked, the existing row is offered instead.
         return _render_drink_form(request, user, duplicate=duplicate, **preserved)
+
+    # Tags resolve only once the drink itself is settled: a rejected drink
+    # creates no tags. Suggest-and-allow-new: a typed name that matches
+    # nothing becomes a new tag, deduped case-insensitively.
+    tag_rows = resolve_tags(db, clean_tag_names(tags.split(",")), user.id)
 
     drink = Drink(
         id=new_id(),
@@ -444,6 +466,7 @@ def drink_create(
         created_by=user.id,
         created_at=utcnow_iso(),
     )
+    drink.tags = tag_rows
     db.add(drink)
     db.commit()
     if return_to:

@@ -207,9 +207,28 @@
     });
   }
 
+  // The tags field's names: comma-separated, stripped, empties dropped,
+  // deduped case-insensitively — the client-side mirror of the server's
+  // cleaning, so the queued record carries clean names. The server dedupes
+  // again on flush; this only keeps the record tidy.
+  function tagNames(raw) {
+    var seen = {};
+    var names = [];
+    raw.split(",").forEach(function (part) {
+      var name = part.trim();
+      var key = name.toLowerCase();
+      if (name && !seen[key]) {
+        seen[key] = true;
+        names.push(name);
+      }
+    });
+    return names;
+  }
+
   // Queue a drink created while offline. The producer it names may itself be
   // queued (the producer -> drink chain): the outbox flushes oldest-first, so
-  // the producer lands before the drink that points at it.
+  // the producer lands before the drink that points at it. Tags ride the
+  // creation record (design.md §6); the server resolves them on flush.
   async function queueDrink(form) {
     var abv = form.querySelector('input[name="abv"]').value.trim();
     var vintage = form.querySelector('input[name="vintage"]').value.trim();
@@ -220,6 +239,7 @@
         name: form.querySelector('input[name="name"]').value,
         producer_id: form.querySelector('input[name="producer_id"]').value,
         category: form.querySelector('select[name="category"]').value,
+        tags: tagNames(form.querySelector('input[name="tags"]').value),
         style: form.querySelector('input[name="style"]').value || null,
         abv: abv === "" ? null : toNumber(abv),
         vintage: vintage === "" ? null : toNumber(vintage),

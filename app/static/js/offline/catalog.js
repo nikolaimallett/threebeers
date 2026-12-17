@@ -6,8 +6,8 @@
    SQLite operation to the worker over postMessage.
 
    The catalog's methods answer through the worker, so searchDrinks,
-   searchProducers, insertDrink, and insertProducer are asynchronous;
-   isReady() stays synchronous (the main thread tracks it).
+   searchProducers, searchTags, insertDrink, and insertProducer are
+   asynchronous; isReady() stays synchronous (the main thread tracks it).
 
    Loaded as a classic script after idb.js; it installs `window.catalog`. */
 
@@ -226,6 +226,13 @@
     },
     searchProducers: function (query) {
       return request("searchProducers", { query: query }).then(
+        function (msg) {
+          return msg.rows || [];
+        }
+      );
+    },
+    searchTags: function (query) {
+      return request("searchTags", { query: query }).then(
         function (msg) {
           return msg.rows || [];
         }

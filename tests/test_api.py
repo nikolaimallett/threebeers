@@ -2,10 +2,14 @@
 and its deltas, the idempotent write endpoints, and their guards (session
 auth, CSRF, ownership)."""
 
+import sqlite3
+
 import pytest
 from sqlalchemy import func, select
 
-from app.models import Checkin
+from app.models import Checkin, Drink, Tag
+from app.routers.api import SNAPSHOT_FILENAME
+from app.snapshot import SCHEMA_VERSION
 from app.util import new_id, utcnow_iso
 
 # --- helpers ----------------------------------------------------------------------
@@ -96,6 +100,32 @@ def test_snapshot_rebuilds_when_the_catalog_moves(authed, producer):
         headers={"X-CSRF-Token": token},
     )
     assert client.get("/api/snapshot").headers["etag"] != etag_before
+
+
+def test_snapshot_rebuilds_when_the_schema_version_is_old(app, authed, drink):
+    # A snapshot cached by an earlier release carries an older schema version:
+    # it is stale by definition, even when the watermark has not moved
+    # (design.md §5, §7).
+    client, _ = authed
+    assert client.get("/api/snapshot").status_code == 200
+    snapshot_path = app.state.snapshot_dir / SNAPSHOT_FILENAME
+    connection = sqlite3.connect(snapshot_path)
+    try:
+        connection.execute("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
+        connection.commit()
+    finally:
+        connection.close()
+
+    # The watermark alone would answer 304; the version forces a rebuild.
+    assert client.get("/api/snapshot").status_code == 200
+    connection = sqlite3.connect(snapshot_path)
+    try:
+        version = connection.execute(
+            "SELECT value FROM meta WHERE key = 'schema_version'"
+        ).fetchone()[0]
+    finally:
+        connection.close()
+    assert version == SCHEMA_VERSION
 
 
 # --- changes ----------------------------------------------------------------------
@@ -336,6 +366,69 @@ def test_drinks_create_is_idempotent(authed, producer):
     headers = {"X-CSRF-Token": token}
     assert client.post("/api/drinks", json=payload, headers=headers).json()["created"] is True
     assert client.post("/api/drinks", json=payload, headers=headers).json()["created"] is False
+
+
+def test_drinks_carry_tags(authed, producer, db):
+    # The drink op carries tags (design.md §6): the names ride the creation
+    # record and resolve to rows on flush — new names become tags.
+    client, token = authed
+    drink_id = new_id()
+    response = client.post(
+        "/api/drinks",
+        json={
+            "id": drink_id,
+            "name": "Test Beer",
+            "producer_id": producer.id,
+            "category": "beer",
+            "tags": ["Semisweet", "hoppy"],
+        },
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 200
+    assert response.json() == {"id": drink_id, "created": True}
+    db.expire_all()
+    drink = db.get(Drink, drink_id)
+    assert drink is not None
+    assert sorted(tag.name for tag in drink.tags) == ["Semisweet", "hoppy"]
+
+
+def test_drinks_tags_are_deduped_case_insensitively(authed, producer, db):
+    # Two drinks sharing a tag name: one tag row, however it is cased.
+    client, token = authed
+    headers = {"X-CSRF-Token": token}
+    for name, tags in (("Test Beer", ["Semisweet"]), ("Test Lager", ["semisweet"])):
+        response = client.post(
+            "/api/drinks",
+            json={
+                "id": new_id(),
+                "name": name,
+                "producer_id": producer.id,
+                "category": "beer",
+                "tags": tags,
+            },
+            headers=headers,
+        )
+        assert response.status_code == 200
+    db.expire_all()
+    assert db.scalar(select(func.count()).select_from(Tag)) == 1
+
+
+def test_drinks_reject_malformed_tags(authed, producer):
+    # Tags are a list of names; anything else is refused at the door, and
+    # the item goes stuck with the server's own error (design.md §5).
+    client, token = authed
+    response = client.post(
+        "/api/drinks",
+        json={
+            "id": new_id(),
+            "name": "Test Beer",
+            "producer_id": producer.id,
+            "category": "beer",
+            "tags": "semisweet",
+        },
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 422
 
 
 def test_drinks_reject_a_duplicate_name(authed, producer, drink):

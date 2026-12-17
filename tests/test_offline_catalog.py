@@ -12,7 +12,9 @@ import sqlite3
 
 import pytest
 
+from app.models import Tag
 from app.snapshot import build_snapshot, fts5_available
+from app.util import new_id, utcnow_iso
 
 
 def _apply_delta(connection, delta):
@@ -280,3 +282,32 @@ def test_snapshot_schema_has_no_liveness_columns(db, producer, drink, tmp_path):
         connection.close()
     assert drink_columns == {"id", "name", "producer_id", "category", "style", "abv", "vintage"}
     assert producer_columns == {"id", "name", "kind", "location"}
+
+def test_tag_search_finds_the_seeded_tag(db, producer, drink, tmp_path):
+    """The drink form's tag typeahead searches the local catalog: the same
+    statement catalog.worker.js runs — a case-insensitive substring — over
+    the snapshot's tags table."""
+    db.add(
+        Tag(
+            id=new_id(),
+            name="Semisweet",
+            name_norm="semisweet",
+            created_by="seed",
+            created_at=utcnow_iso(),
+        )
+    )
+    db.commit()
+    dest = tmp_path / "catalog.db"
+    build_snapshot(db, dest)
+
+    connection = sqlite3.connect(dest)
+    try:
+        rows = connection.execute(
+            "SELECT id, name FROM tags"
+            " WHERE name LIKE :pattern ESCAPE '\\'"
+            " ORDER BY name LIMIT 100",
+            {"pattern": "%emis%"},
+        ).fetchall()
+        assert [row[1] for row in rows] == ["Semisweet"]
+    finally:
+        connection.close()

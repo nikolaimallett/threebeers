@@ -16,6 +16,12 @@
   {% if drink.vintage %}<li>Vintage: {{ drink.vintage }}</li>{% endif %}
 </ul>
 
+{% if drink.tags %}
+<p>
+  {% for tag in drink.tags %}{{ tag.name }}{% if not loop.last %} · {% endif %}{% endfor %}
+</p>
+{% endif %}
+
 {% if drink.notes %}<p>{{ drink.notes }}</p>{% endif %}
 
 {% if checkin_count %}

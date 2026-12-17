@@ -9,12 +9,14 @@ call the same routine and the M5 barcode criterion is a one-place change
 
 import math
 import re
+from collections.abc import Iterable
 from datetime import UTC, datetime
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import Checkin, Drink, Producer
+from app.models import Checkin, Drink, Producer, Tag
+from app.util import new_id, utcnow_iso
 
 CATEGORIES = ("beer", "cider", "wine", "mead", "spirits", "pop")
 PRODUCER_KINDS = (
@@ -115,6 +117,45 @@ def find_live_producer_by_name(db: Session, name_norm: str) -> Producer | None:
             Producer.merged_into.is_(None),
         )
     )
+
+
+# --- tags ----------------------------------------------------------------------
+
+
+def clean_tag_names(names: Iterable[str]) -> list[str]:
+    """The tag names of a submission: stripped, empties dropped (a name that
+    normalizes to nothing carries no descriptor), deduped case-insensitively,
+    order preserved."""
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for name in names:
+        stripped = name.strip()
+        normalized = normalize_name(stripped)
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            cleaned.append(stripped)
+    return cleaned
+
+
+def resolve_tags(db: Session, names: list[str], created_by: str) -> list[Tag]:
+    """Resolve tag names to rows, creating the ones that do not exist yet:
+    one tag per normalized name (the same dedupe intent producers carry), so
+    a suggested-and-typed name that matches nothing becomes a new tag."""
+    tags: list[Tag] = []
+    for name in names:
+        normalized = normalize_name(name)
+        tag = db.scalar(select(Tag).where(Tag.name_norm == normalized))
+        if tag is None:
+            tag = Tag(
+                id=new_id(),
+                name=name.strip(),
+                name_norm=normalized,
+                created_by=created_by,
+                created_at=utcnow_iso(),
+            )
+            db.add(tag)
+        tags.append(tag)
+    return tags
 
 
 # --- drink page stats ----------------------------------------------------------------

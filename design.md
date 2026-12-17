@@ -164,6 +164,25 @@ checkins (
                                         -- the idempotent-import dedupe key; NULL unless imported
 )
 
+tags (
+  id TEXT PRIMARY KEY,                  -- client-generated UUIDv7
+  name TEXT NOT NULL,
+  name_norm TEXT NOT NULL,              -- lowercased, punctuation-stripped
+  created_by TEXT NOT NULL,             -- no FK on purpose: catalog rows survive
+                                        -- account deletion (the id dangles; §5)
+  created_at TEXT NOT NULL
+)
+-- Uniqueness intent: one tag per name_norm, deduped case-insensitively in
+-- application code — the same intent producers carry. Tags attach to drinks
+-- only; producers and check-ins are not tagged. The catalog is shared, so
+-- tags are global, not per-user.
+
+drink_tags (
+  drink_id TEXT NOT NULL REFERENCES drinks(id),
+  tag_id TEXT NOT NULL REFERENCES tags(id),
+  PRIMARY KEY (drink_id, tag_id)
+)
+
 follows (
   follower_id TEXT NOT NULL REFERENCES users(id),
   followee_id TEXT NOT NULL REFERENCES users(id),
@@ -206,6 +225,8 @@ account.**
   drinks only, as a fragment (capped at 10).
 - `GET /producers/pick?q=` — producer-picker results for the drink form: the same search engine,
   producers only, as a fragment (capped at 10).
+- `GET /tags/pick?q=` — tag suggestions for the drink form's tags field: existing tags whose
+  names contain the query, as a fragment (capped at 10).
 - `GET /manifest.webmanifest` — the PWA manifest (§8), served from the root so its install
   scope stays `/` (the manifest file itself lives in `app/static/`).
 
@@ -247,13 +268,15 @@ on client-generated ids: re-posting an existing id is an accepted no-op, so a fl
 after a dropped connection never duplicates.
 
 - `GET /api/snapshot` — full catalog snapshot as a prebuilt SQLite database file, generated on demand
-  and cached to the volume (`snapshot/catalog.db`). Schema: `drinks`, `producers` tables with live
-  rows only — merged rows are excluded and any reference to one resolves to the surviving row (drinks:
-  `active = 1`; producers have no `active` column, so live = `merged_into IS NULL`) — plus FTS5
+  and cached to the volume (`snapshot/catalog.db`). Schema: `drinks`, `producers`, and `tags` tables
+  with live rows only — merged rows are excluded and any reference to one resolves to the surviving
+  row (drinks: `active = 1`; producers have no `active` column, so live = `merged_into IS NULL`; tags
+  have neither, so every row is live) — plus FTS5
   virtual tables over (drink name, producer name, style) and (producer name), and a `meta` table. The
   FTS tables are omitted when this SQLite build lacks FTS5 and the client falls back to the LIKE
   search. Served with `ETag` (the watermark); `If-None-Match` returns `304`. A snapshot whose
-  watermark trails the database's newest `created_at` is stale and rebuilt on request. Target < 10 MB
+  watermark trails the database's newest `created_at` is stale and rebuilt on request, and so is one
+  carrying an older schema version (a snapshot cached by an earlier release). Target < 10 MB
   gzipped for 100k drinks.
 - `GET /api/changes?since=<iso8601>` — JSON delta of rows created since `since`:
   `{ "watermark": ..., "drinks": [...], "producers": [...] }`, each entry carrying an
@@ -267,8 +290,10 @@ after a dropped connection never duplicates.
   `{ "accepted": [ids], "rejected": [ {id, error} ] }` — each item is validated on its own, so a bad
   item never blocks a good one.
 - `POST /api/drinks`, `POST /api/producers` — same idempotent contract as check-ins (client-generated
-  ids), used when offline-created rows flush. A name that duplicates an existing row under a
-  different id is refused (`422`); the client surfaces the item as stuck rather than dropping it.
+  ids), used when offline-created rows flush. A drink body may carry `tags`: a list of names,
+  resolved to tag rows on create — a name that matches nothing becomes a new tag, deduped
+  case-insensitively. A name that duplicates an existing row under a different id is refused
+  (`422`); the client surfaces the item as stuck rather than dropping it.
 - `DELETE /api/checkins/{id}` — soft delete (sets tombstone), also queued in the outbox when offline;
   represented in batches as `{id, deleted: true}`. Owner-only; idempotent.
 - `GET /api/barcode/{code}` — M5: server-side proxy that queries the external source, caches, and
@@ -303,7 +328,7 @@ after a dropped connection never duplicates.
 ### Client storage (IndexedDB via the `idb` library; SQLite-WASM uses its own OPFS-backed database
 file, not IndexedDB)
 
-- `catalog.db` — SQLite-WASM database in OPFS: `drinks`, `producers`, FTS5 index. The OPFS VFS
+- `catalog.db` — SQLite-WASM database in OPFS: `drinks`, `producers`, `tags`, FTS5 index. The OPFS VFS
   refuses to install on the main thread, so the engine runs in a dedicated Web Worker
   (`catalog.worker.js`); the main-thread `catalog.js` orchestrates the refresh and proxies every
   SQLite operation over postMessage (search/inserts are asynchronous, `isReady()` is not). The VFS
@@ -316,7 +341,9 @@ file, not IndexedDB)
 - `outbox` — queued check-ins, deletes, and offline-created drinks/producers:
   `{ id, op: 'checkin'|'delete'|'drink'|'producer', payload, created_at, status: 'pending'|'sent'|'stuck', last_error }`
   (IndexedDB). An offline-created drink or producer flushes through `POST /api/drinks` /
-  `POST /api/producers` on its client-generated id before any check-in that points at it.
+  `POST /api/producers` on its client-generated id before any check-in that points at it. A drink's
+  payload may carry `tags` (names); the server resolves them on flush — there is no drink-edit
+  flow, so tags only ride the creation record.
 - `meta` — snapshot watermark + ETag (IndexedDB).
 
 ### Client behavior
@@ -374,7 +401,8 @@ Single Dockerfile (python:3.12-slim base):
     development needs nothing.
   - `THREEBEERS_ALLOW_SIGNUP` (optional) — signup is open by default; set this only to close signup.
 - The snapshot is rebuilt lazily when stale — its watermark (the newest catalog `created_at` it
-  contains) trails the database's — or on request when missing or unreadable; building it is a plain
+  contains) trails the database's, or it carries an older schema version — or on request when
+  missing or unreadable; building it is a plain
   SQL export, no background workers needed.
 
 docker-compose.yml: one service (the app), one named volume (`threebeers-data`, fixed name), published

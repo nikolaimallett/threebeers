@@ -21,9 +21,11 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.catalog import (
+    clean_tag_names,
     find_duplicate_drink,
     find_duplicate_producer,
     normalize_name,
+    resolve_tags,
     validate_abv,
     validate_category,
     validate_kind,
@@ -38,7 +40,13 @@ from app.checkins import (
 from app.db import get_db
 from app.models import Checkin, Drink, Producer
 from app.security import get_current_user, verify_csrf_token
-from app.snapshot import build_snapshot, current_watermark, snapshot_watermark
+from app.snapshot import (
+    SCHEMA_VERSION,
+    build_snapshot,
+    current_watermark,
+    snapshot_schema_version,
+    snapshot_watermark,
+)
 from app.util import is_valid_id, to_iso, utcnow_iso
 
 router = APIRouter(prefix="/api")
@@ -128,14 +136,16 @@ def _normalize_timestamp(raw: Any) -> tuple[str | None, str | None]:
 def get_snapshot(request: Request, db: Session = Depends(get_db)):
     """The full catalog as a prebuilt SQLite file (design.md §5). Built on
     demand and cached to the volume; rebuilt when its watermark trails the
-    database's. ``If-None-Match`` against the watermark returns 304."""
+    database's or its schema version is old. ``If-None-Match`` against the
+    watermark returns 304."""
     _require_user(request, db)
     snapshot_path = request.app.state.snapshot_dir / SNAPSHOT_FILENAME
 
     with request.app.state.snapshot_lock:
         watermark = current_watermark(db)
         built = snapshot_watermark(snapshot_path)
-        if built is None or built < watermark:
+        version = snapshot_schema_version(snapshot_path)
+        if built is None or version != SCHEMA_VERSION or built < watermark:
             build_snapshot(db, snapshot_path)
             built = watermark
 
@@ -329,6 +339,13 @@ async def post_drinks(request: Request, db: Session = Depends(get_db)):
     if (error := validate_category(category)) is not None:
         raise HTTPException(status_code=422, detail=error)
 
+    # Tags ride the drink creation record (design.md §6: the drink op carries
+    # them; there is no drink-edit flow). A list of names, cleaned and
+    # deduped, resolved to rows on create.
+    raw_tags = body.get("tags") or []
+    if not isinstance(raw_tags, list) or not all(isinstance(tag, str) for tag in raw_tags):
+        raise HTTPException(status_code=422, detail="Tags must be a list of names.")
+
     producer = db.get(Producer, body.get("producer_id") or "")
     if producer is None or producer.merged_into is not None:
         raise HTTPException(status_code=422, detail="Pick a producer.")
@@ -366,21 +383,21 @@ async def post_drinks(request: Request, db: Session = Depends(get_db)):
             detail="A drink with this name already exists for this producer.",
         )
 
-    db.add(
-        Drink(
-            id=drink_id,
-            name=name.strip(),
-            name_norm=normalized,
-            producer_id=producer.id,
-            category=category,
-            style=_optional_text(body, "style"),
-            abv=abv_value,
-            vintage=vintage_value,
-            notes=_optional_text(body, "notes"),
-            created_by=user.id,
-            created_at=created_at or utcnow_iso(),
-        )
+    drink = Drink(
+        id=drink_id,
+        name=name.strip(),
+        name_norm=normalized,
+        producer_id=producer.id,
+        category=category,
+        style=_optional_text(body, "style"),
+        abv=abv_value,
+        vintage=vintage_value,
+        notes=_optional_text(body, "notes"),
+        created_by=user.id,
+        created_at=created_at or utcnow_iso(),
     )
+    drink.tags = resolve_tags(db, clean_tag_names(raw_tags), user.id)
+    db.add(drink)
     db.commit()
     return {"id": drink_id, "created": True}
 

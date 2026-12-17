@@ -46,6 +46,13 @@
   </label>
 
   <label class="field">
+    <span>Tags <small>(optional)</small></span>
+    <input type="text" name="tags" id="tags-search" value="{{ tags }}"
+           placeholder="e.g. semisweet, dry" autocomplete="off">
+    <div id="tag-suggestions"></div>
+  </label>
+
+  <label class="field">
     <span>ABV % <small>(optional)</small></span>
     <input type="text" name="abv" value="{{ abv }}" inputmode="decimal">
     {% if errors.abv %}<span class="error" role="alert">{{ errors.abv }}</span>{% endif %}
@@ -67,5 +74,6 @@
 <script src="/static/js/offline/idb.js" defer></script>
 <script src="/static/js/offline/catalog.js" defer></script>
 <script src="/static/js/producer_picker.js" defer></script>
+<script src="/static/js/tag_picker.js" defer></script>
 <script src="/static/js/offline/offline_sync.js" defer></script>
 {% endblock %}

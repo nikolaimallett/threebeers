@@ -12,7 +12,7 @@ from app.catalog import (
     validate_abv,
     validate_vintage,
 )
-from app.models import Drink, Producer, User
+from app.models import Drink, Producer, Tag, User
 from app.util import new_id, utcnow_iso
 
 
@@ -420,6 +420,110 @@ def test_drink_create_unmatched_name(signed_up_client, db, extract_csrf):
     assert response.status_code == 200
     assert "No producer matches that name." in response.text
     assert db.scalar(select(func.count()).select_from(Drink)) == 0
+
+
+# --- tags ---------------------------------------------------------------------
+
+
+def _create_drink_with_tags(client, extract_csrf, producer, tags):
+    html = client.get("/drinks/new").text
+    response = client.post(
+        "/drinks/new",
+        data={
+            "name": "Test Beer",
+            "producer_id": producer.id,
+            "category": "beer",
+            "tags": tags,
+            "csrf_token": extract_csrf(html),
+        },
+        follow_redirects=False,
+    )
+    return response
+
+
+def test_drink_create_with_tags(signed_up_client, db, extract_csrf, create_producer):
+    # The tags field: comma-separated names; each becomes a tag on the drink.
+    producer = create_producer()
+    response = _create_drink_with_tags(
+        signed_up_client, extract_csrf, producer, "Semisweet, hoppy"
+    )
+    assert response.status_code == 303
+    db.expire_all()
+    drink = db.scalar(select(Drink))
+    assert drink is not None
+    assert sorted(tag.name for tag in drink.tags) == ["Semisweet", "hoppy"]
+    assert db.scalar(select(func.count()).select_from(Tag)) == 2
+
+
+def test_drink_create_tags_deduped_within_and_across_drinks(
+    signed_up_client, db, extract_csrf, create_producer
+):
+    # One tag per normalized name: a repeat within one submission and the
+    # same name cased differently on another drink reuse the row.
+    producer = create_producer()
+    response = _create_drink_with_tags(
+        signed_up_client, extract_csrf, producer, "Semisweet, semisweet"
+    )
+    assert response.status_code == 303
+    html = signed_up_client.get("/drinks/new").text
+    response = signed_up_client.post(
+        "/drinks/new",
+        data={
+            "name": "Test Cider",
+            "producer_id": producer.id,
+            "category": "cider",
+            "tags": "SEMISWEET",
+            "csrf_token": extract_csrf(html),
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    db.expire_all()
+    assert db.scalar(select(func.count()).select_from(Tag)) == 1
+    assert db.scalar(select(func.count()).select_from(Drink)) == 2
+
+
+def test_drink_create_without_tags(signed_up_client, db, extract_csrf, create_producer):
+    # Tags are optional: no names, no tag rows.
+    producer = create_producer()
+    response = _create_drink_with_tags(signed_up_client, extract_csrf, producer, "")
+    assert response.status_code == 303
+    db.expire_all()
+    assert db.scalar(select(func.count()).select_from(Tag)) == 0
+
+
+def test_tags_pick(signed_up_client, db):
+    db.add(
+        Tag(
+            id=new_id(),
+            name="Semisweet",
+            name_norm="semisweet",
+            created_by="seed",
+            created_at=utcnow_iso(),
+        )
+    )
+    db.commit()
+    response = signed_up_client.get("/tags/pick", params={"q": "semis"})
+    assert response.status_code == 200
+    assert 'data-tag-name="Semisweet"' in response.text
+    # The fragment renders no page furniture.
+    assert "<html" not in response.text
+
+
+def test_tags_pick_no_matches(signed_up_client):
+    response = signed_up_client.get("/tags/pick", params={"q": "zzzz-nope"})
+    assert response.status_code == 200
+    assert "data-tag-name" not in response.text
+
+
+def test_drink_detail_shows_tags(signed_up_client, db, extract_csrf, create_producer):
+    producer = create_producer()
+    response = _create_drink_with_tags(signed_up_client, extract_csrf, producer, "Semisweet")
+    assert response.status_code == 303
+    db.expire_all()
+    drink = db.scalar(select(Drink))
+    page = signed_up_client.get(f"/drinks/{drink.id}")
+    assert "Semisweet" in page.text
 
 
 def test_drink_create_bad_values(signed_up_client, db, extract_csrf, create_producer):

@@ -60,7 +60,7 @@ def create_app() -> FastAPI:
         # Fail fast with a clear message when the schema is missing:
         # migrations run before the server starts (§7), and a raw "no such
         # table" OperationalError mid-request is baffling on first run.
-        expected = {"users", "sessions", "producers", "drinks", "checkins"}
+        expected = {"users", "sessions", "producers", "drinks", "checkins", "tags"}
         missing = expected - set(inspect(app.state.engine).get_table_names())
         if missing:
             raise RuntimeError(

@@ -236,7 +236,7 @@ a drink page · the first-run CTA.
 **Happy path:**
 
 1. Open the drink form: **name** (required), **producer** (required), **category** (required),
-   style / ABV / vintage / notes (optional).
+   style / tags / ABV / vintage / notes (optional).
 2. **Dedupe check:** look for an existing active drink with the same `(producer, name_norm)`. If
    found → surface **"this already exists — use it instead?"** and offer to jump straight to
    check-in with that drink. The dedupe check is centralized in one routine so a barcode criterion can
@@ -246,7 +246,11 @@ a drink page · the first-run CTA.
    producer"** (jumps to producer creation, returns here filled in). **No-JS:** the picker
    degrades to a plain text input; on submit the server resolves the typed name — producer names
    are deduped, so a name matches at most one producer.
-4. Submit → drink created (`name_norm` computed) → return to check-in with the drink filled in (or
+4. Tags: comma-separated free text with a typeahead — as a tag is typed, existing tags whose names
+   contain it are suggested (**local catalog** first, then **the server** if online); picking a
+   suggestion completes it. A typed name that matches nothing is still accepted: it becomes a new
+   tag, deduped case-insensitively on the server.
+5. Submit → drink created (`name_norm` computed) → return to check-in with the drink filled in (or
    the drink page).
 
 **Variants:**
@@ -322,7 +326,8 @@ slug URL — `/drinks/miller-high-life` or `/producers/miller-brewing/miller-hig
 
 **Happy path:**
 
-1. Header: drink name · producer (link) · category · style · ABV · vintage (if set) · notes.
+1. Header: drink name · producer (link) · category · style · ABV · vintage (if set) · tags (if
+   any) · notes.
 2. **Stats line:** check-in count + average rating (if any).
 3. Check-in list, newest first: user · rating · note · venue · time. Capped, with **"load
    more."**

@@ -77,7 +77,7 @@ records that the key must stay stable across restarts. No code fix: none exists
 that does not undercut the stateless-CSRF design, and production sets the key
 once.
 
-### 4. Custom tags on drinks
+### 4. Custom tags on drinks — landed
 
 Users tag drinks with their own descriptors — ciders "semisweet", wines "dry",
 beers "hoppy" — so the catalog can be sliced by taste, not just by style.
