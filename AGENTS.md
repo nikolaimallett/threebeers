@@ -110,6 +110,41 @@ changes; use `git stash push -- <paths>` or compare against a clean checkout
 tests pass and the flow actually runs in the browser — then commit. Do not cut a
 release commit while the milestone it ships is still broken.
 
+### Commit messages
+
+Strict format, no deliberation: `type: subject` — one line, nothing else. No
+scopes, no other prefixes.
+
+Types:
+
+- `feat:` a new user-facing feature
+- `fix:` a bugfix
+- `chore:` maintenance — tooling, config, releases, recurring tasks
+- `docs:` documentation-only changes
+- `test:` tests only
+- `refactor:` a code change with no behavior change
+
+The subject is lowercase, imperative mood ("add picker search", not "added
+picker search"), no trailing period, 50 characters or fewer. When two types
+fit, prefer the more specific one — a bugfix in feature code is still `fix:`.
+
+The body is optional. When a commit needs more than the subject, leave a blank
+line and then explain *why*, not *what*; wrap at 72 characters.
+
+Release commits are chores: `chore: cut the 0.4.0 release`.
+
+Examples:
+
+```
+feat: add custom tags on drinks
+fix: keep the dev key stable across restarts
+docs: record the settled 0.4.0 decisions
+test: cover the stuck-outbox re-post case
+chore: cut the 0.4.0 release
+```
+
+This applies to new commits; do not rewrite history to match.
+
 ## Scoped guides
 
 - `UI.md` — UI rules: motivated design only, plain literal copy, no context
