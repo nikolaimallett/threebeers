@@ -286,7 +286,7 @@ def _ingest_checkin(db: Session, user, item: Any) -> tuple[str | None, str | Non
     if raw_rating is not None:
         try:
             rating_float = float(raw_rating)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return checkin_id, "Rating must be a number."
         if (error := validate_rating(rating_float)) is not None:
             return checkin_id, error
@@ -382,7 +382,7 @@ async def post_drinks(request: Request, db: Session = Depends(get_db)):
     if raw_abv is not None:
         try:
             abv_value = float(raw_abv)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise HTTPException(status_code=422, detail="ABV must be a number.")
         if (error := validate_abv(abv_value)) is not None:
             raise HTTPException(status_code=422, detail=error)
@@ -392,7 +392,7 @@ async def post_drinks(request: Request, db: Session = Depends(get_db)):
     if raw_vintage is not None:
         try:
             vintage_value = int(raw_vintage)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise HTTPException(status_code=422, detail="Vintage must be a whole number.")
         if (error := validate_vintage(vintage_value)) is not None:
             raise HTTPException(status_code=422, detail=error)
@@ -521,7 +521,7 @@ async def update_drink(request: Request, drink_id: str, db: Session = Depends(ge
     if raw_abv is not None:
         try:
             abv_value = float(raw_abv)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise HTTPException(status_code=422, detail="ABV must be a number.")
         if (error := validate_abv(abv_value)) is not None:
             raise HTTPException(status_code=422, detail=error)
@@ -531,7 +531,7 @@ async def update_drink(request: Request, drink_id: str, db: Session = Depends(ge
     if raw_vintage is not None:
         try:
             vintage_value = int(raw_vintage)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise HTTPException(status_code=422, detail="Vintage must be a whole number.")
         if (error := validate_vintage(vintage_value)) is not None:
             raise HTTPException(status_code=422, detail=error)

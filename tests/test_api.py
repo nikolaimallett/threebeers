@@ -372,6 +372,30 @@ def test_checkins_reports_partial_success(authed, drink):
     assert len(body["rejected"]) == 1
 
 
+def test_checkins_survive_a_huge_integer_rating(authed, drink):
+    # A JSON integer too large for a float (10**400) raised an uncaught
+    # OverflowError that 500'd the whole batch and jammed the offline outbox
+    # (design.md §5: a bad item never blocks a good one). It is rejected
+    # per-item instead, and the good item in the same batch still lands.
+    client, token = authed
+    good_id = new_id()
+    response = client.post(
+        "/api/checkins",
+        json={
+            "checkins": [
+                {"id": good_id, "drink_id": drink.id},
+                {"id": new_id(), "drink_id": drink.id, "rating": 10**400},
+            ]
+        },
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["accepted"] == [good_id]
+    assert len(body["rejected"]) == 1
+    assert body["rejected"][0]["error"]
+
+
 def test_checkins_reject_a_traversal_id(authed, drink):
     # An id that is not a UUID is refused at the door: every catalog id is a
     # client-generated UUIDv7 (design.md §4), and anything else would drift
@@ -510,6 +534,40 @@ def test_drinks_reject_a_bad_category(authed, producer):
             "category": "not-a-category",
         },
         headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 422
+
+
+def test_drinks_reject_an_overflowing_abv(authed, producer):
+    # float() of a JSON integer too large for a float (10**400) raised an
+    # uncaught OverflowError -> 500. It is rejected with a 422 instead.
+    client, token = authed
+    response = client.post(
+        "/api/drinks",
+        json={
+            "id": new_id(),
+            "name": "X",
+            "producer_id": producer.id,
+            "category": "beer",
+            "abv": 10**400,
+        },
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 422
+
+
+def test_drinks_reject_an_infinite_vintage(authed, producer):
+    # JSON 1e400 parses to float inf; int(inf) raises OverflowError, which
+    # used to escape as a 500. Sent as raw JSON so the body carries 1e400.
+    client, token = authed
+    payload = (
+        f'{{"id": "{new_id()}", "name": "X", "producer_id": "{producer.id}",'
+        f' "category": "beer", "vintage": 1e400}}'
+    )
+    response = client.post(
+        "/api/drinks",
+        content=payload.encode(),
+        headers={"Content-Type": "application/json", "X-CSRF-Token": token},
     )
     assert response.status_code == 422
 
@@ -680,6 +738,30 @@ def test_drink_update_missing_row(authed):
         headers={"X-CSRF-Token": token},
     )
     assert response.status_code == 404
+
+
+def test_drink_update_rejects_an_overflowing_abv(authed, drink):
+    # The edit path coerces the same numbers as create; float(10**400) used
+    # to raise an uncaught OverflowError -> 500. It is rejected with a 422.
+    client, token = authed
+    response = client.post(
+        f"/api/drinks/{drink.id}",
+        json={"name": "Test Beer", "category": "beer", "abv": 10**400},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 422
+
+
+def test_drink_update_rejects_an_infinite_vintage(authed, drink):
+    # int(inf) (from JSON 1e400) raised OverflowError on the edit path too.
+    client, token = authed
+    payload = '{"name": "Test Beer", "category": "beer", "vintage": 1e400}'
+    response = client.post(
+        f"/api/drinks/{drink.id}",
+        content=payload.encode(),
+        headers={"Content-Type": "application/json", "X-CSRF-Token": token},
+    )
+    assert response.status_code == 422
 
 
 def test_producer_update_requires_login(client, producer):
