@@ -397,6 +397,13 @@ def test_checkin_detail_404(signed_up_client):
     assert signed_up_client.get("/checkins/nope").status_code == 404
 
 
+def test_checkin_detail_malformed_id_is_404(client):
+    # A malformed id is rejected with a 404 rather than bounced to login: an
+    # id carrying a `#` or `&` would corrupt the post-login redirect target.
+    response = client.get("/checkins/abc%23def", follow_redirects=False)
+    assert response.status_code == 404
+
+
 def test_checkin_detail_tombstone(signed_up_client, drink, seed_checkin):
     checkin = seed_checkin(drink, deleted=1)
     response = signed_up_client.get(f"/checkins/{checkin.id}")
@@ -463,5 +470,18 @@ def test_checkin_delete_404(signed_up_client, extract_csrf):
     html = signed_up_client.get("/checkins/new").text
     response = signed_up_client.post(
         "/checkins/nope/delete", data={"csrf_token": extract_csrf(html)}
+    )
+    assert response.status_code == 404
+
+
+def test_checkin_delete_malformed_id_is_404(client, extract_csrf):
+    # The delete route bounces to login when the session is gone; a malformed
+    # id is rejected first, since a `#` or `&` in one would corrupt that
+    # bounce-back's redirect target.
+    html = client.get("/login").text
+    response = client.post(
+        "/checkins/abc%23def/delete",
+        data={"csrf_token": extract_csrf(html)},
+        follow_redirects=False,
     )
     assert response.status_code == 404

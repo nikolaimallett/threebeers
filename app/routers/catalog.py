@@ -36,7 +36,7 @@ from app.db import get_db
 from app.models import Checkin, Drink, Producer, Tag, drink_tags
 from app.search import search_catalog, search_tags
 from app.security import get_current_user, verify_csrf_token
-from app.util import new_id, parse_page, utcnow_iso
+from app.util import is_valid_id, new_id, parse_page, utcnow_iso
 
 router = APIRouter()
 
@@ -194,6 +194,8 @@ def producer_create(
 def producer_edit_form(request: Request, producer_id: str, db: Session = Depends(get_db)):
     """The producer edit form, pre-filled with the row's values (flows.md: edit
     producer). A merged row is refused — it has been replaced, not edited."""
+    if not is_valid_id(producer_id):
+        raise HTTPException(status_code=404)
     user = get_current_user(request, db)
     if user is None:
         return RedirectResponse(f"/login?next=/producers/{producer_id}/edit", status_code=303)
@@ -226,6 +228,8 @@ def producer_edit(
 ):
     if not verify_csrf_token(csrf_token):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
+    if not is_valid_id(producer_id):
+        raise HTTPException(status_code=404)
     user = get_current_user(request, db)
     if user is None:
         return RedirectResponse(f"/login?next=/producers/{producer_id}/edit", status_code=303)
@@ -607,6 +611,8 @@ def drink_edit_form(request: Request, drink_id: str, db: Session = Depends(get_d
     """The drink edit form, pre-filled with the row's values (flows.md: edit
     drink). The producer is fixed — it is shown, not changed. A merged row is
     refused — it has been replaced, not edited."""
+    if not is_valid_id(drink_id):
+        raise HTTPException(status_code=404)
     user = get_current_user(request, db)
     if user is None:
         return RedirectResponse(f"/login?next=/drinks/{drink_id}/edit", status_code=303)
@@ -648,6 +654,8 @@ def drink_edit(
 ):
     if not verify_csrf_token(csrf_token):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
+    if not is_valid_id(drink_id):
+        raise HTTPException(status_code=404)
     user = get_current_user(request, db)
     if user is None:
         return RedirectResponse(f"/login?next=/drinks/{drink_id}/edit", status_code=303)

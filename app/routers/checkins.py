@@ -29,7 +29,7 @@ from app.db import get_db
 from app.models import Checkin, Drink, User
 from app.search import search_catalog
 from app.security import get_current_user, verify_csrf_token
-from app.util import format_timestamp, new_id, utcnow_iso
+from app.util import format_timestamp, is_valid_id, new_id, utcnow_iso
 
 router = APIRouter()
 
@@ -193,6 +193,8 @@ def checkin_create(
 
 @router.get("/checkins/{checkin_id}")
 def checkin_detail(request: Request, checkin_id: str, db: Session = Depends(get_db)):
+    if not is_valid_id(checkin_id):
+        raise HTTPException(status_code=404)
     user = get_current_user(request, db)
     if user is None:
         return RedirectResponse(f"/login?next=/checkins/{checkin_id}", status_code=303)
@@ -224,6 +226,8 @@ def checkin_delete(
 ):
     if not verify_csrf_token(csrf_token):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
+    if not is_valid_id(checkin_id):
+        raise HTTPException(status_code=404)
 
     user = get_current_user(request, db)
     if user is None:

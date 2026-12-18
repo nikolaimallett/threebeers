@@ -1147,6 +1147,13 @@ def test_producer_edit_form_requires_login(client, producer):
     assert response.headers["location"] == f"/login?next=/producers/{producer.id}/edit"
 
 
+def test_producer_edit_form_malformed_id_is_404(client):
+    # A malformed id is rejected with a 404 rather than bounced to login: an
+    # id carrying a `#` or `&` would corrupt the post-login redirect target.
+    response = client.get("/producers/abc%23def/edit", follow_redirects=False)
+    assert response.status_code == 404
+
+
 def test_producer_edit_form_renders_prefilled(signed_up_client, producer):
     response = signed_up_client.get(f"/producers/{producer.id}/edit")
     assert response.status_code == 200
@@ -1242,6 +1249,19 @@ def test_producer_edit_404(signed_up_client):
 def test_producer_detail_offers_edit_when_logged_in(signed_up_client, producer):
     page = signed_up_client.get(f"/producers/{producer.id}")
     assert f"/producers/{producer.id}/edit" in page.text
+
+
+def test_drink_edit_form_requires_login(client, drink):
+    response = client.get(f"/drinks/{drink.id}/edit", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == f"/login?next=/drinks/{drink.id}/edit"
+
+
+def test_drink_edit_form_malformed_id_is_404(client):
+    # A malformed id is rejected with a 404 rather than bounced to login: an
+    # id carrying a `#` or `&` would corrupt the post-login redirect target.
+    response = client.get("/drinks/abc%23def/edit", follow_redirects=False)
+    assert response.status_code == 404
 
 
 def test_drink_edit_form_renders_prefilled(signed_up_client, drink):
