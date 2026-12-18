@@ -116,6 +116,10 @@ producers (                             -- brewery, winery, distillery, meadery,
   source TEXT,
   external_id TEXT
 )
+-- Uniqueness intent: one live producer per name_norm, deduped
+-- case-insensitively in application code — the same intent drinks carry —
+-- backed by a partial unique index (WHERE merged_into IS NULL) so merging
+-- stays possible.
 
 drinks (
   id TEXT PRIMARY KEY,
@@ -143,10 +147,12 @@ drinks (
   external_id TEXT
 )
 -- Uniqueness intent: one active drink per (producer_id, name_norm).
--- Enforced in application code with a dedupe check on create, not a DB
--- constraint (merging makes hard constraints awkward). The dedupe check is
--- centralized in ONE routine that create/merge/sync/import all call, so a
--- barcode criterion can be added later (M5) as a one-place change.
+-- Enforced in application code with a dedupe check on create, backed by a
+-- partial unique index (WHERE active = 1) so a race between two concurrent
+-- creates cannot land a duplicate — merged and inactive rows stay out of the
+-- index, so merging stays possible. The dedupe check is centralized in ONE
+-- routine that create/merge/sync/import all call, so a barcode criterion can
+-- be added later (M5) as a one-place change.
 
 checkins (
   id TEXT PRIMARY KEY,                  -- client-generated UUIDv7
@@ -177,9 +183,9 @@ tags (
   created_at TEXT NOT NULL
 )
 -- Uniqueness intent: one tag per name_norm, deduped case-insensitively in
--- application code — the same intent producers carry. Tags attach to drinks
--- only; producers and check-ins are not tagged. The catalog is shared, so
--- tags are global, not per-user.
+-- application code and backed by a unique index — the same intent producers
+-- carry. Tags attach to drinks only; producers and check-ins are not tagged.
+-- The catalog is shared, so tags are global, not per-user.
 
 drink_tags (
   drink_id TEXT NOT NULL REFERENCES drinks(id),

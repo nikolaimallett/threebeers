@@ -6,6 +6,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -202,3 +203,109 @@ def test_search_index_backfill(tmp_path, monkeypatch):
     with engine.connect() as connection:
         drinks_indexed = connection.exec_driver_sql("SELECT COUNT(*) FROM drinks_fts").scalar()
     assert drinks_indexed == 1
+
+
+def test_0008_resolves_pre_existing_duplicates(tmp_path, monkeypatch):
+    """Rows that predate the unique indexes are resolved before they are
+    built (design.md §4): the survivor is the oldest row per name — drink
+    losers are hidden, producer losers are merged into it, tag losers are
+    rewired and deleted — and the indexes then refuse duplicates."""
+    db_path = tmp_path / "dedupe.db"
+    monkeypatch.setenv("THREEBEERS_DB_PATH", str(db_path))
+    get_settings.cache_clear()
+    monkeypatch.chdir(REPO_ROOT)
+
+    # The 0007 schema, before the indexes exist.
+    command.upgrade(Config("alembic.ini"), "0007")
+    engine = create_engine(f"sqlite:///{db_path}")
+    with engine.begin() as connection:
+        # Two producers and two drinks share names; two tags do too. The
+        # older row of each pair (the ...01 timestamps) is the survivor.
+        connection.execute(
+            text(
+                "INSERT INTO producers (id, name, name_norm, kind, created_by, created_at)"
+                " VALUES ('p1', 'Test Brewery', 'test brewery', 'brewery', 'seed',"
+                " '2026-01-01T00:00:00+00:00')"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO producers (id, name, name_norm, kind, created_by, created_at)"
+                " VALUES ('p2', 'Test Brewery', 'test brewery', 'brewery', 'seed',"
+                " '2026-01-02T00:00:00+00:00')"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO drinks (id, name, name_norm, producer_id, category,"
+                " created_by, created_at) VALUES"
+                " ('d1', 'Test Beer', 'test beer', 'p1', 'beer', 'seed',"
+                " '2026-01-01T00:00:00+00:00')"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO drinks (id, name, name_norm, producer_id, category,"
+                " created_by, created_at) VALUES"
+                " ('d2', 'Test Beer', 'test beer', 'p1', 'beer', 'seed',"
+                " '2026-01-02T00:00:00+00:00')"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO tags (id, name, name_norm, created_by, created_at)"
+                " VALUES ('t1', 'IPA', 'ipa', 'seed', '2026-01-01T00:00:00+00:00')"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO tags (id, name, name_norm, created_by, created_at)"
+                " VALUES ('t2', 'IPA', 'ipa', 'seed', '2026-01-02T00:00:00+00:00')"
+            )
+        )
+        connection.execute(
+            text("INSERT INTO drink_tags (drink_id, tag_id) VALUES ('d1', 't1')")
+        )
+        connection.execute(
+            text("INSERT INTO drink_tags (drink_id, tag_id) VALUES ('d2', 't2')")
+        )
+
+    command.upgrade(Config("alembic.ini"), "head")
+
+    with engine.connect() as connection:
+        # Drink losers are hidden; the survivor is the oldest.
+        assert connection.exec_driver_sql(
+            "SELECT id, active FROM drinks ORDER BY id"
+        ).all() == [("d1", 1), ("d2", 0)]
+        # Producer losers are merged into the survivor.
+        assert connection.exec_driver_sql(
+            "SELECT id, merged_into FROM producers ORDER BY id"
+        ).all() == [("p1", None), ("p2", "p1")]
+        # Tag losers are gone; the links moved to the survivor.
+        assert connection.exec_driver_sql("SELECT id FROM tags").all() == [("t1",)]
+        assert connection.exec_driver_sql(
+            "SELECT drink_id, tag_id FROM drink_tags ORDER BY drink_id"
+        ).all() == [("d1", "t1"), ("d2", "t1")]
+        indexes = {
+            row[0]
+            for row in connection.exec_driver_sql(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'uq_%'"
+            )
+        }
+    assert indexes == {
+        "uq_drinks_producer_name",
+        "uq_producers_name_norm",
+        "uq_tags_name_norm",
+    }
+
+    # The indexes are live: a duplicate insert is refused.
+    with pytest.raises(IntegrityError):
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO drinks (id, name, name_norm, producer_id, category,"
+                    " created_by, created_at) VALUES"
+                    " ('d3', 'Test Beer', 'test beer', 'p1', 'beer', 'seed',"
+                    " '2026-01-03T00:00:00+00:00')"
+                )
+            )

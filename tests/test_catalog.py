@@ -9,10 +9,12 @@ from app.catalog import (
     find_duplicate_drink,
     find_duplicate_producer,
     normalize_name,
+    resolve_tags,
     validate_abv,
     validate_vintage,
 )
 from app.models import Drink, Producer, Tag, User
+from app.routers import catalog as catalog_router
 from app.util import new_id, utcnow_iso
 
 
@@ -331,6 +333,200 @@ def test_drink_create_duplicate_prompt(signed_up_client, db, extract_csrf, creat
     # (flows.md: create drink — "jump straight to check-in").
     assert f"/checkins/new?drink_id={existing.id}" in response.text
     assert db.scalar(select(func.count()).select_from(Drink)) == 1
+
+
+# --- dedupe races ------------------------------------------------------------------
+#
+# The dedupe checks are check-then-insert: two concurrent creates can both
+# pass the check and both insert. The unique indexes (design.md §4, migration
+# 0008) are the last line of defense — the loser of the race gets an integrity
+# error, and each write site turns it into its ordinary duplicate response.
+# The races are faked here by reporting "no duplicate" from the check that
+# runs before the insert: the index refuses the insert for real, and the
+# site's handler re-checks for real and answers the duplicate.
+
+
+def test_producer_create_race_lands_the_duplicate_prompt(
+    signed_up_client, db, extract_csrf, create_producer, monkeypatch
+):
+    create_producer()  # the first create lands (the real check finds nothing)
+
+    real_check = catalog_router.find_duplicate_producer
+    state = {"raced": True}
+
+    def racing_check(db_, name_norm):
+        if state["raced"]:
+            state["raced"] = False
+            return None
+        return real_check(db_, name_norm)
+
+    monkeypatch.setattr(catalog_router, "find_duplicate_producer", racing_check)
+    html = signed_up_client.get("/producers/new").text
+    response = signed_up_client.post(
+        "/producers/new",
+        data={"name": "Test Brewery", "kind": "brewery", "csrf_token": extract_csrf(html)},
+    )
+    assert response.status_code == 200
+    assert "use it instead?" in response.text
+    assert db.scalar(select(func.count()).select_from(Producer)) == 1
+
+
+def test_producer_rename_race_lands_the_collision(signed_up_client, db, extract_csrf, monkeypatch):
+    for name in ("Old Name", "Test Brewery"):
+        db.add(
+            Producer(
+                id=new_id(),
+                name=name,
+                name_norm=normalize_name(name),
+                kind="brewery",
+                created_by="seed",
+                created_at=utcnow_iso(),
+                updated_at=utcnow_iso(),
+            )
+        )
+    db.commit()
+    old = db.scalar(select(Producer).where(Producer.name == "Old Name"))
+
+    html = signed_up_client.get(f"/producers/{old.id}/edit").text
+    real_check = catalog_router.find_duplicate_producer
+    state = {"raced": True}
+
+    def racing_check(db_, name_norm):
+        if state["raced"]:
+            state["raced"] = False
+            return None
+        return real_check(db_, name_norm)
+
+    monkeypatch.setattr(catalog_router, "find_duplicate_producer", racing_check)
+    response = signed_up_client.post(
+        f"/producers/{old.id}/edit",
+        data={"name": "Test Brewery", "kind": "brewery", "csrf_token": extract_csrf(html)},
+    )
+    assert response.status_code == 200
+    assert "A producer with this name already exists." in response.text
+    # The row kept its old name.
+    db.expire_all()
+    assert db.get(Producer, old.id).name == "Old Name"
+
+
+def test_drink_create_race_lands_the_duplicate_prompt(
+    signed_up_client, db, extract_csrf, create_producer, monkeypatch
+):
+    producer = create_producer()
+    html = signed_up_client.get("/drinks/new").text
+    response = signed_up_client.post(
+        "/drinks/new",
+        data={
+            "name": "Test Beer",
+            "producer_id": producer.id,
+            "category": "beer",
+            "csrf_token": extract_csrf(html),
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+
+    real_check = catalog_router.find_duplicate_drink
+    state = {"raced": True}
+
+    def racing_check(db_, producer_id, name_norm):
+        if state["raced"]:
+            state["raced"] = False
+            return None
+        return real_check(db_, producer_id, name_norm)
+
+    monkeypatch.setattr(catalog_router, "find_duplicate_drink", racing_check)
+    html = signed_up_client.get("/drinks/new").text
+    response = signed_up_client.post(
+        "/drinks/new",
+        data={
+            "name": "Test Beer",
+            "producer_id": producer.id,
+            "category": "beer",
+            "csrf_token": extract_csrf(html),
+        },
+    )
+    assert response.status_code == 200
+    assert "use it instead?" in response.text
+    assert db.scalar(select(func.count()).select_from(Drink)) == 1
+
+
+def test_drink_rename_race_lands_the_collision(
+    signed_up_client, db, extract_csrf, producer, monkeypatch
+):
+    for name in ("Old Beer", "Test Beer"):
+        db.add(
+            Drink(
+                id=new_id(),
+                name=name,
+                name_norm=normalize_name(name),
+                producer_id=producer.id,
+                category="beer",
+                created_by="seed",
+                created_at=utcnow_iso(),
+                updated_at=utcnow_iso(),
+            )
+        )
+    db.commit()
+    old = db.scalar(select(Drink).where(Drink.name == "Old Beer"))
+
+    html = signed_up_client.get(f"/drinks/{old.id}/edit").text
+    real_check = catalog_router.find_duplicate_drink
+    state = {"raced": True}
+
+    def racing_check(db_, producer_id, name_norm):
+        if state["raced"]:
+            state["raced"] = False
+            return None
+        return real_check(db_, producer_id, name_norm)
+
+    monkeypatch.setattr(catalog_router, "find_duplicate_drink", racing_check)
+    response = signed_up_client.post(
+        f"/drinks/{old.id}/edit",
+        data={"name": "Test Beer", "category": "beer", "csrf_token": extract_csrf(html)},
+    )
+    assert response.status_code == 200
+    assert "A drink with this name already exists for this producer." in response.text
+    # The row kept its old name.
+    db.expire_all()
+    assert db.get(Drink, old.id).name == "Old Beer"
+
+
+def test_resolve_tags_retries_a_raced_tag_name(app, monkeypatch):
+    """A tag name another create committed between our lookup and our flush:
+    the flush fails, and one retry — its lookup now finding the winner —
+    settles it (design.md §4)."""
+    with app.state.session_factory() as raced:
+        # The concurrent creator commits the tag name from a second session.
+        with app.state.session_factory() as winner:
+            winner_tag = Tag(
+                id=new_id(),
+                name="IPA",
+                name_norm="ipa",
+                created_by="other",
+                created_at=utcnow_iso(),
+            )
+            winner.add(winner_tag)
+            winner.commit()
+
+        # Fake the lookup as having run before the winner committed: it
+        # misses, the pending insert collides, and the retry finds the row.
+        real_scalar = raced.scalar
+        state = {"raced": True}
+
+        def scalar_before_the_winner(*args, **kwargs):
+            if state["raced"]:
+                state["raced"] = False
+                return None
+            return real_scalar(*args, **kwargs)
+
+        monkeypatch.setattr(raced, "scalar", scalar_before_the_winner)
+        tags = resolve_tags(raced, ["IPA"], "tester")
+
+        assert [tag.id for tag in tags] == [winner_tag.id]
+    # Exactly one row carries the name.
+    with app.state.session_factory() as db:
+        assert db.scalar(select(func.count()).select_from(Tag)) == 1
 
 
 def test_drink_same_name_different_producer_allowed(

@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
 from app.models import Checkin, Drink, Producer, Tag
+from app.routers import api as api_router
 from app.routers.api import SNAPSHOT_FILENAME
 from app.snapshot import SCHEMA_VERSION
 from app.util import new_id, utcnow_iso
@@ -719,6 +720,159 @@ def test_producers_reject_a_duplicate_name(authed, producer):
         headers={"X-CSRF-Token": token},
     )
     assert response.status_code == 422
+
+
+# --- dedupe races ------------------------------------------------------------------
+#
+# The writes are check-then-insert: two concurrent creates can both pass the
+# check and both insert. The unique indexes (design.md §4, migration 0008)
+# are the last line of defense — the loser of the race gets the same refusal
+# the check would have produced, not a 500. The races are faked by reporting
+# "no duplicate" from the check that runs before the insert.
+
+
+def test_api_drink_create_race_lands_the_refusal(authed, producer, monkeypatch):
+    client, token = authed
+    body = {
+        "id": new_id(),
+        "name": "Test Beer",
+        "producer_id": producer.id,
+        "category": "beer",
+    }
+    response = client.post("/api/drinks", json=body, headers={"X-CSRF-Token": token})
+    assert response.status_code == 200
+
+    # A second create with a fresh id races the check: the fake reports no
+    # duplicate, the index refuses the insert, and the endpoint answers the
+    # same refusal the check would have produced.
+    real_check = api_router.find_duplicate_drink
+    state = {"raced": True}
+
+    def racing_check(db_, producer_id, name_norm):
+        if state["raced"]:
+            state["raced"] = False
+            return None
+        return real_check(db_, producer_id, name_norm)
+
+    monkeypatch.setattr(api_router, "find_duplicate_drink", racing_check)
+    body["id"] = new_id()  # the race is two creates, not a re-post of one id
+    response = client.post("/api/drinks", json=body, headers={"X-CSRF-Token": token})
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        "A drink with this name already exists for this producer."
+    )
+
+
+def test_api_producer_create_race_lands_the_refusal(authed, monkeypatch):
+    client, token = authed
+    body = {"id": new_id(), "name": "Test Brewery", "kind": "brewery"}
+    response = client.post("/api/producers", json=body, headers={"X-CSRF-Token": token})
+    assert response.status_code == 200
+
+    real_check = api_router.find_duplicate_producer
+    state = {"raced": True}
+
+    def racing_check(db_, name_norm):
+        if state["raced"]:
+            state["raced"] = False
+            return None
+        return real_check(db_, name_norm)
+
+    monkeypatch.setattr(api_router, "find_duplicate_producer", racing_check)
+    body["id"] = new_id()
+    response = client.post("/api/producers", json=body, headers={"X-CSRF-Token": token})
+    assert response.status_code == 422
+    assert response.json()["detail"] == "A producer with this name already exists."
+
+
+def test_api_update_drink_race_lands_the_refusal(authed, producer, db, monkeypatch):
+    # The row being edited, and the race winner: the name the edit is
+    # heading for, committed by a concurrent create.
+    edited = Drink(
+        id=new_id(),
+        name="Old Beer",
+        name_norm="old beer",
+        producer_id=producer.id,
+        category="beer",
+        created_by="seed",
+        created_at=utcnow_iso(),
+        updated_at=utcnow_iso(),
+    )
+    winner = Drink(
+        id=new_id(),
+        name="Test Beer",
+        name_norm="test beer",
+        producer_id=producer.id,
+        category="beer",
+        created_by="seed",
+        created_at=utcnow_iso(),
+        updated_at=utcnow_iso(),
+    )
+    db.add_all([edited, winner])
+    db.commit()
+
+    client, token = authed
+    real_check = api_router.find_duplicate_drink
+    state = {"raced": True}
+
+    def racing_check(db_, producer_id, name_norm):
+        if state["raced"]:
+            state["raced"] = False
+            return None
+        return real_check(db_, producer_id, name_norm)
+
+    monkeypatch.setattr(api_router, "find_duplicate_drink", racing_check)
+    response = client.post(
+        f"/api/drinks/{edited.id}",
+        json={"name": "Test Beer", "category": "beer"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        "A drink with this name already exists for this producer."
+    )
+
+
+def test_api_update_producer_race_lands_the_refusal(authed, db, monkeypatch):
+    edited = Producer(
+        id=new_id(),
+        name="Old Brewery",
+        name_norm="old brewery",
+        kind="brewery",
+        created_by="seed",
+        created_at=utcnow_iso(),
+        updated_at=utcnow_iso(),
+    )
+    winner = Producer(
+        id=new_id(),
+        name="Test Brewery",
+        name_norm="test brewery",
+        kind="brewery",
+        created_by="seed",
+        created_at=utcnow_iso(),
+        updated_at=utcnow_iso(),
+    )
+    db.add_all([edited, winner])
+    db.commit()
+
+    client, token = authed
+    real_check = api_router.find_duplicate_producer
+    state = {"raced": True}
+
+    def racing_check(db_, name_norm):
+        if state["raced"]:
+            state["raced"] = False
+            return None
+        return real_check(db_, name_norm)
+
+    monkeypatch.setattr(api_router, "find_duplicate_producer", racing_check)
+    response = client.post(
+        f"/api/producers/{edited.id}",
+        json={"name": "Test Brewery", "kind": "brewery"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"] == "A producer with this name already exists."
 
 
 def test_producers_reject_a_bad_kind(authed):

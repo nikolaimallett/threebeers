@@ -5,6 +5,7 @@ from sqlalchemy import (
     Column,
     Float,
     ForeignKey,
+    Index,
     Integer,
     MetaData,
     Table,
@@ -57,6 +58,18 @@ class Session(Base):
 class Producer(Base):
     __tablename__ = "producers"
 
+    # The dedupe intent (one live producer per normalized name) carries a
+    # matching partial unique index — merged rows stay out of it, so merging
+    # stays possible (design.md §4; migration 0008).
+    __table_args__ = (
+        Index(
+            "uq_producers_name_norm",
+            "name_norm",
+            unique=True,
+            sqlite_where=text("merged_into IS NULL"),
+        ),
+    )
+
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     name: Mapped[str] = mapped_column(Text)
     name_norm: Mapped[str] = mapped_column(Text)
@@ -77,6 +90,19 @@ class Producer(Base):
 
 class Drink(Base):
     __tablename__ = "drinks"
+
+    # The dedupe intent (one active drink per (producer, name_norm)) carries a
+    # matching partial unique index — merged and inactive rows stay out of it,
+    # so merging stays possible (design.md §4; migration 0008).
+    __table_args__ = (
+        Index(
+            "uq_drinks_producer_name",
+            "producer_id",
+            "name_norm",
+            unique=True,
+            sqlite_where=text("active = 1"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     name: Mapped[str] = mapped_column(Text)
@@ -104,6 +130,10 @@ class Drink(Base):
 
 class Tag(Base):
     __tablename__ = "tags"
+
+    # The dedupe intent (one tag per normalized name) carries a matching
+    # unique index (design.md §4; migration 0008).
+    __table_args__ = (Index("uq_tags_name_norm", "name_norm", unique=True),)
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     name: Mapped[str] = mapped_column(Text)

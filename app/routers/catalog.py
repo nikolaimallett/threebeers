@@ -9,6 +9,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from sqlalchemy import and_, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.catalog import (
@@ -183,7 +184,26 @@ def producer_create(
         updated_at=now,
     )
     db.add(producer)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # The check passed, but a concurrent create won the race and the
+        # unique index refused ours (design.md §4): roll back and answer the
+        # same duplicate prompt the check would have produced.
+        db.rollback()
+        duplicate = find_duplicate_producer(db, normalized)
+        if duplicate is None:
+            raise  # not a name collision — the generic handler logs it
+        return _render_producer_form(
+            request,
+            user,
+            name=name,
+            kind=kind,
+            location=location,
+            notes=notes,
+            return_to=return_to,
+            duplicate=duplicate,
+        )
 
     if return_to:
         return RedirectResponse(f"/drinks/new?producer_id={producer.id}", status_code=303)
@@ -267,7 +287,20 @@ def producer_edit(
     producer.location = location.strip() or None
     producer.notes = notes.strip() or None
     producer.updated_at = utcnow_iso()
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # The rename raced a concurrent create of the same name: the index
+        # refused it (design.md §4). Roll back — the row keeps its old name —
+        # and answer the same collision the check would have caught.
+        db.rollback()
+        duplicate = find_duplicate_producer(db, normalized)
+        if duplicate is None or duplicate.id == producer.id:
+            raise  # not a name collision — the generic handler logs it
+        errors["name"] = "A producer with this name already exists."
+        return _render_producer_form(
+            request, user, editing=producer, errors=errors, **preserved
+        )
     return RedirectResponse(f"/producers/{producer.id}", status_code=303)
 
 
@@ -598,7 +631,17 @@ def drink_create(
     )
     drink.tags = tag_rows
     db.add(drink)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # The check passed, but a concurrent create won the race and the
+        # unique index refused ours (design.md §4): roll back and answer the
+        # same duplicate prompt the check would have produced.
+        db.rollback()
+        duplicate = find_duplicate_drink(db, producer.id, normalized)
+        if duplicate is None:
+            raise  # not a name collision — the generic handler logs it
+        return _render_drink_form(request, user, duplicate=duplicate, **preserved)
     if return_to:
         # The check-in handoff: back to the check-in form with the drink
         # filled in (flows.md: check-in — "create this drink").
@@ -717,16 +760,34 @@ def drink_edit(
         errors["name"] = "A drink with this name already exists for this producer."
         return _render_drink_form(request, user, editing=drink, errors=errors, **preserved)
 
-    drink.name = name.strip()
-    drink.name_norm = normalized
-    drink.category = category
-    drink.style = style.strip() or None
-    drink.abv = abv_value
-    drink.vintage = vintage_value
-    drink.notes = notes.strip() or None
-    drink.tags = resolve_tags(db, clean_tag_names(tags.split(",")), user.id)
-    drink.updated_at = utcnow_iso()
-    db.commit()
+    # Tags resolve before the edit is applied: a raced tag name rolls back
+    # cleanly here (resolve_tags retries), where a rollback after the edit
+    # would discard the pending rename too.
+    tag_rows = resolve_tags(db, clean_tag_names(tags.split(",")), user.id)
+
+    try:
+        drink.name = name.strip()
+        drink.name_norm = normalized
+        drink.category = category
+        drink.style = style.strip() or None
+        drink.abv = abv_value
+        drink.vintage = vintage_value
+        drink.notes = notes.strip() or None
+        drink.tags = tag_rows
+        drink.updated_at = utcnow_iso()
+        db.commit()
+    except IntegrityError:
+        # The rename raced a concurrent create of the same (producer, name):
+        # the index refused it (design.md §4). Roll back — the row keeps its
+        # old name — and answer the same collision the check would have
+        # caught. (The whole edit is inside the try: the tags assignment
+        # flushes too, so the collision can surface before the commit.)
+        db.rollback()
+        duplicate = find_duplicate_drink(db, drink.producer_id, normalized)
+        if duplicate is None or duplicate.id == drink.id:
+            raise  # not a name collision — the generic handler logs it
+        errors["name"] = "A drink with this name already exists for this producer."
+        return _render_drink_form(request, user, editing=drink, errors=errors, **preserved)
     return RedirectResponse(f"/drinks/{drink.id}", status_code=303)
 
 
