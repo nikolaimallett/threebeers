@@ -389,6 +389,24 @@ slug URL — `/drinks/miller-high-life` or `/producers/miller-brewing/miller-hig
 
 **Exit:** tap a drink → [drink detail](#drink-detail-m1).
 
+### Tags page (0.5)
+
+**Entry:** "Tags" in the header nav.
+
+**Happy path:**
+
+1. Every tag with its count of live drinks, most-used first — the catalog sliced by taste.
+2. Tap a tag → the drinks index filtered by it: the page names the active tag, offers a clear
+   link, and lists the drinks carrying it.
+
+**Variants:**
+
+- **Empty:** no tags yet → empty state + "add a drink" CTA (the drink form is where tags are born).
+- **Stale name:** a `?tag=` value that matches no tag shows the empty list, not the full one —
+  the filter is honest about itself.
+
+**Exit:** the tag-filtered drinks index.
+
 ### Check-in detail (M1)
 
 **Entry:** tap a check-in from the drink detail page · from the timeline · from a profile.

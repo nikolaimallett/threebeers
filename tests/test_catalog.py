@@ -1057,6 +1057,56 @@ def test_drinks_index_tag_filter_unknown_name(client, db):
     assert "Test Beer" not in response.text
 
 
+def test_tags_page_lists_tags_with_usage_counts(client, db):
+    # The page: every tag with its count of live drinks, most-used first.
+    producer = _make_producer(db)
+    first = _make_drink(db, producer, "Hoppy Beer")
+    second = _make_drink(db, producer, "Second Beer")
+    hoppy = Tag(
+        id=new_id(), name="Hoppy", name_norm="hoppy", created_by="seed", created_at=utcnow_iso()
+    )
+    dry = Tag(id=new_id(), name="Dry", name_norm="dry", created_by="seed", created_at=utcnow_iso())
+    db.add_all([hoppy, dry])
+    db.commit()
+    first.tags = [hoppy, dry]
+    second.tags = [hoppy]
+    db.commit()
+
+    response = client.get("/tags")  # the page is public
+    assert response.status_code == 200
+    assert "2 drinks" in response.text  # Hoppy: two live drinks
+    assert "1 drink" in response.text  # Dry: one
+    assert response.text.index("Hoppy") < response.text.index("Dry")  # most-used first
+    # Each tag links to the tag-filtered drinks index.
+    assert 'href="/drinks?tag=Hoppy"' in response.text
+
+
+def test_tags_page_excludes_merged_drinks_from_counts(client, db):
+    producer = _make_producer(db)
+    live = _make_drink(db, producer, "Live Beer")
+    merged = _make_drink(db, producer, "Merged Beer")
+    merged.active = 0  # simulate a merge (the merge tool is M4)
+    db.commit()
+    tag = Tag(
+        id=new_id(), name="Hoppy", name_norm="hoppy", created_by="seed", created_at=utcnow_iso()
+    )
+    db.add(tag)
+    db.commit()
+    live.tags = [tag]
+    merged.tags = [tag]
+    db.commit()
+    response = client.get("/tags")
+    assert "1 drink" in response.text  # the merged drink counts nowhere
+
+
+def test_tags_page_empty(client):
+    response = client.get("/tags")
+    assert response.status_code == 200
+    assert "No tags yet." in response.text
+    # The nav carries the page (flows.md: tags page).
+    assert '<a href="/tags">Tags</a>' in response.text
+
+
 def test_producers_index_lists_live_sorted(client, db):
     _make_producer(db, "Zeta Brewery")
     _make_producer(db, "Alpha Brewery")

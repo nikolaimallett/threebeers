@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.catalog import (
@@ -33,7 +33,7 @@ from app.catalog import (
 )
 from app.checkins import PAGE_SIZE, checkin_entries
 from app.db import get_db
-from app.models import Checkin, Drink, Producer, drink_tags
+from app.models import Checkin, Drink, Producer, Tag, drink_tags
 from app.search import search_catalog, search_tags
 from app.security import get_current_user, verify_csrf_token
 from app.util import new_id, parse_page, utcnow_iso
@@ -287,6 +287,32 @@ def tags_pick(request: Request, db: Session = Depends(get_db), q: str = ""):
         request,
         "partials/tag_pick_partial.html",
         {"tags": search_tags(db, q)[:PICK_LIMIT]},
+    )
+
+
+@router.get("/tags")
+def tags_index(request: Request, db: Session = Depends(get_db)):
+    """The tags page: every tag with its count of live drinks, most-used
+    first (flows.md: tags page). Public — tags are catalog metadata."""
+    usage = func.count(Drink.id).label("usage")
+    rows = db.execute(
+        select(Tag, usage)
+        .outerjoin(drink_tags, drink_tags.c.tag_id == Tag.id)
+        .outerjoin(
+            Drink,
+            and_(
+                Drink.id == drink_tags.c.drink_id,
+                Drink.active == 1,
+                Drink.merged_into.is_(None),
+            ),
+        )
+        .group_by(Tag.id)
+        .order_by(usage.desc(), Tag.name)
+    )
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "tags.html",
+        {"user": get_current_user(request, db), "tags": list(rows)},
     )
 
 

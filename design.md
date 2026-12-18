@@ -234,6 +234,8 @@ account.**
   producers only, as a fragment (capped at 10).
 - `GET /tags/pick?q=` — tag suggestions for the drink form's tags field: existing tags whose
   names contain the query, as a fragment (capped at 10).
+- `GET /tags` — the tags page: every tag with its count of live drinks, most-used first; each tag
+  links to the tag-filtered drinks index.
 - `GET /manifest.webmanifest` — the PWA manifest (§8), served from the root so its install
   scope stays `/` (the manifest file itself lives in `app/static/`).
 
