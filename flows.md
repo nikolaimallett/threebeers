@@ -659,3 +659,9 @@ the note then.
   needs JS. Revisit the contract when doing it.
 - **Add buttons on the Drinks and Producers index pages.** The "add a drink" / "add a producer"
   links exist only in the empty state today; both pages should always offer creation.
+- **Changing a drink's producer.** The edit form shows the producer; it does not change it. When
+  it opens up: the form carries the producer, the update payload carries it, and the server re-runs
+  the dedupe check scoped to the target producer (one active drink per producer + name). Offline
+  needs no new machinery — the edit queues as its own op and the queue walks oldest-first, so a
+  create always lands before a move of it, and the changes delta reconciles the local copy after
+  the flush.
