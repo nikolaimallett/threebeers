@@ -5,6 +5,7 @@ auth, CSRF, ownership)."""
 import sqlite3
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
 from app.models import Checkin, Drink, Producer, Tag
@@ -21,6 +22,27 @@ def authed(signed_up_client, extract_csrf):
     authenticated page renders one)."""
     token = extract_csrf(signed_up_client.get("/").text)
     return signed_up_client, token
+
+
+@pytest.fixture
+def second_user(app, extract_csrf):
+    """A second signed-up user on their own client — a distinct session from
+    the signed_up_client's, so the two can own different rows."""
+    with TestClient(app) as client:
+        html = client.get("/signup").text
+        response = client.post(
+            "/signup",
+            data={
+                "username": "other",
+                "password": "password123",
+                "display_name": "",
+                "csrf_token": extract_csrf(html),
+            },
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        token = extract_csrf(client.get("/").text)
+        yield client, token
 
 
 def _create_checkin(client, token, drink, **overrides):
@@ -278,6 +300,26 @@ def test_checkins_batch_is_idempotent(authed, drink, db):
     assert count == 1
 
 
+def test_checkins_refuse_an_id_owned_by_another_user(authed, second_user, drink, db):
+    # Re-posting under an id that belongs to someone else used to be accepted
+    # as a no-op, settling the poster's outbox record as sent while nothing of
+    # theirs was stored (design.md §5). It is refused instead.
+    client_a, token_a = authed
+    client_b, token_b = second_user
+    checkin_id = _create_checkin(client_a, token_a, drink)
+
+    body = client_b.post(
+        "/api/checkins",
+        json={"checkins": [{"id": checkin_id, "drink_id": drink.id}]},
+        headers={"X-CSRF-Token": token_b},
+    ).json()
+    assert body["accepted"] == []
+    assert len(body["rejected"]) == 1
+
+    db.rollback()
+    assert db.get(Checkin, checkin_id) is not None  # A's row survives
+
+
 @pytest.mark.parametrize("rating", [0, 0.5, 3.5, 5])
 def test_checkins_accepts_valid_ratings(authed, drink, rating):
     client, token = authed
@@ -441,6 +483,28 @@ def test_drinks_create_is_idempotent(authed, producer):
     headers = {"X-CSRF-Token": token}
     assert client.post("/api/drinks", json=payload, headers=headers).json()["created"] is True
     assert client.post("/api/drinks", json=payload, headers=headers).json()["created"] is False
+
+
+def test_drinks_refuse_an_id_owned_by_another_user(authed, second_user, producer):
+    # An id owned by someone else is refused (409) rather than settled as a
+    # no-op, which would mark the poster's record sent with nothing stored.
+    client_a, token_a = authed
+    client_b, token_b = second_user
+    drink_id = new_id()
+    created = client_a.post(
+        "/api/drinks",
+        json={"id": drink_id, "name": "A Beer", "producer_id": producer.id, "category": "beer"},
+        headers={"X-CSRF-Token": token_a},
+    )
+    assert created.status_code == 200
+    assert created.json() == {"id": drink_id, "created": True}
+
+    response = client_b.post(
+        "/api/drinks",
+        json={"id": drink_id, "name": "B Beer", "producer_id": producer.id, "category": "beer"},
+        headers={"X-CSRF-Token": token_b},
+    )
+    assert response.status_code == 409
 
 
 def test_drinks_carry_tags(authed, producer, db):
@@ -608,6 +672,28 @@ def test_producers_create_is_idempotent(authed):
     headers = {"X-CSRF-Token": token}
     assert client.post("/api/producers", json=payload, headers=headers).json()["created"] is True
     assert client.post("/api/producers", json=payload, headers=headers).json()["created"] is False
+
+
+def test_producers_refuse_an_id_owned_by_another_user(authed, second_user):
+    # An id owned by someone else is refused (409) rather than settled as a
+    # no-op, which would mark the poster's record sent with nothing stored.
+    client_a, token_a = authed
+    client_b, token_b = second_user
+    producer_id = new_id()
+    created = client_a.post(
+        "/api/producers",
+        json={"id": producer_id, "name": "A Brewery", "kind": "brewery"},
+        headers={"X-CSRF-Token": token_a},
+    )
+    assert created.status_code == 200
+    assert created.json() == {"id": producer_id, "created": True}
+
+    response = client_b.post(
+        "/api/producers",
+        json={"id": producer_id, "name": "B Brewery", "kind": "brewery"},
+        headers={"X-CSRF-Token": token_b},
+    )
+    assert response.status_code == 409
 
 
 def test_producers_reject_a_duplicate_name(authed, producer):

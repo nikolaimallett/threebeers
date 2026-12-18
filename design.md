@@ -278,8 +278,10 @@ account.**
 Every endpoint requires a logged-in session and answers JSON `401` otherwise. State-changing
 endpoints also verify a CSRF token carried in an `X-CSRF-Token` header — the client reads the token
 the page already renders and echoes it back; missing or invalid is `400`. All writes are idempotent
-on client-generated ids: re-posting an existing id is an accepted no-op, so a flush that retries
-after a dropped connection never duplicates.
+on client-generated ids: re-posting an id you own is an accepted no-op, so a flush that retries
+after a dropped connection never duplicates. An id owned by someone else is refused instead —
+accepting it would settle the poster's record as sent while nothing of theirs is stored
+(check-ins report it per item; drink/producer creates answer `409`).
 
 - `GET /api/snapshot` — full catalog snapshot as a prebuilt SQLite database file, generated on demand
   and cached to the volume (`snapshot/catalog.db`). Schema: `drinks`, `producers`, `tags`, and

@@ -273,8 +273,13 @@ def _ingest_checkin(db: Session, user, item: Any) -> tuple[str | None, str | Non
 
     # Idempotent: the id already exists, so this is a retry, not a new row.
     # Client-generated UUIDv7 ids make a cross-user collision impractical
-    # (design.md §4), so an existing id is accepted regardless of owner.
-    if db.get(Checkin, checkin_id) is not None:
+    # (design.md §4). An id the caller owns is an accepted no-op; one owned
+    # by someone else is refused — accepting it would settle the poster's
+    # record as sent while nothing of theirs is stored (design.md §5).
+    existing = db.get(Checkin, checkin_id)
+    if existing is not None:
+        if existing.user_id != user.id:
+            return checkin_id, "That check-in id is already in use."
         return checkin_id, None
 
     drink = db.get(Drink, item.get("drink_id") or "")
@@ -355,8 +360,12 @@ async def post_drinks(request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=422, detail="A drink needs an id.")
     if not is_valid_id(drink_id):
         raise HTTPException(status_code=422, detail="A drink id is not valid.")
-    if db.get(Drink, drink_id) is not None:
-        # Idempotent re-post: the row exists, nothing to do.
+    existing = db.get(Drink, drink_id)
+    if existing is not None:
+        # Idempotent re-post: a row the caller owns is a no-op. One owned by
+        # someone else is refused rather than settled as sent (design.md §5).
+        if existing.created_by != user.id:
+            raise HTTPException(status_code=409, detail="That drink id is already in use.")
         return {"id": drink_id, "created": False}
 
     name = body.get("name", "")
@@ -447,7 +456,12 @@ async def post_producers(request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=422, detail="A producer needs an id.")
     if not is_valid_id(producer_id):
         raise HTTPException(status_code=422, detail="A producer id is not valid.")
-    if db.get(Producer, producer_id) is not None:
+    existing = db.get(Producer, producer_id)
+    if existing is not None:
+        # Idempotent re-post: an own row is a no-op; someone else's id is
+        # refused rather than settled as sent (design.md §5).
+        if existing.created_by != user.id:
+            raise HTTPException(status_code=409, detail="That producer id is already in use.")
         return {"id": producer_id, "created": False}
 
     name = body.get("name", "")
