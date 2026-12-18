@@ -88,6 +88,21 @@ def test_api_writes_require_csrf(authed, producer):
     )
 
 
+def test_api_write_rejects_a_token_from_another_session(authed, second_user, drink):
+    """The header token is bound to a session like the form token is: one
+    issued under another login does not verify (design.md §7)."""
+    client, _ = authed
+    _, other_token = second_user
+    item = {"id": new_id(), "drink_id": drink.id}
+    response = client.post(
+        "/api/checkins",
+        json={"checkins": [item]},
+        headers={"X-CSRF-Token": other_token},
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"] == "CSRF token missing or invalid."
+
+
 # --- snapshot ---------------------------------------------------------------------
 
 

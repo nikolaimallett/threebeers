@@ -12,6 +12,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from jinja2 import pass_context
 from sqlalchemy import inspect
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -97,9 +98,17 @@ def create_app() -> FastAPI:
     app.state.snapshot_lock = threading.Lock()
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
-    # Every template can call {{ csrf_token() }} for a fresh hidden form field;
-    # the token is a stateless signature, so no request/session context needed.
-    templates.env.globals["csrf_token"] = issue_csrf_token
+    # Every template can call {{ csrf_token() }} for a fresh hidden form field,
+    # bound to the requesting session ("" when anonymous): the token must not
+    # verify on a different session, so the global reads the request out of the
+    # template context — every render passes it.
+    @pass_context
+    def csrf_token(context: dict) -> str:
+        request = context.get("request")
+        session_id = request.cookies.get(SESSION_COOKIE_NAME, "") if request is not None else ""
+        return issue_csrf_token(session_id)
+
+    templates.env.globals["csrf_token"] = csrf_token
     # {{ checkin.rating | format_rating }}: stored half-step int -> displayed
     # number (design.md §4).
     templates.env.filters["format_rating"] = format_rating

@@ -109,7 +109,7 @@ def test_login_post_when_logged_in_creates_nothing(signed_up_client, db):
             "username": "another",
             "password": "password123",
             "next": "",
-            "csrf_token": issue_csrf_token(),
+            "csrf_token": issue_csrf_token(signed_up_client.cookies.get("threebeers_session")),
         },
         follow_redirects=False,
     )

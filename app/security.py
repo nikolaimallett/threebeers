@@ -121,22 +121,28 @@ def set_session_cookie(response: Response, session_id: str, *, secure: bool) -> 
 
 
 # --- CSRF -----------------------------------------------------------------------
-# Stateless signed token: <nonce>.<hmac-sha256(secret, nonce)>, rendered as a
-# hidden form field. Works before a session exists (the signup form) and after.
+# Signed token: <nonce>.<hmac-sha256(secret, session_id + "." + nonce)>, rendered
+# as a hidden form field. Bound to the session that asked for it ("" for an
+# anonymous request — the login and signup forms): a token issued for one
+# session does not verify on another, so one harvested under a login cannot
+# ride a later one. Session ids are UUIDs and nonces hex, so the dot-joined
+# signing input cannot be re-split between the two parts.
 
 
-def _csrf_signature(nonce: str) -> str:
+def _csrf_signature(nonce: str, session_id: str) -> str:
     secret = (get_settings().secret_key or "").encode()
-    return hmac.new(secret, nonce.encode(), hashlib.sha256).hexdigest()
+    return hmac.new(secret, f"{session_id}.{nonce}".encode(), hashlib.sha256).hexdigest()
 
 
-def issue_csrf_token() -> str:
+def issue_csrf_token(session_id: str) -> str:
+    """A token bound to `session_id` — the request's session cookie value, or
+    "" when the request carries no session."""
     nonce = secrets.token_hex(16)
-    return f"{nonce}.{_csrf_signature(nonce)}"
+    return f"{nonce}.{_csrf_signature(nonce, session_id)}"
 
 
-def verify_csrf_token(token: str) -> bool:
+def verify_csrf_token(token: str, session_id: str) -> bool:
     nonce, _, signature = token.partition(".")
     if not nonce or not signature:
         return False
-    return hmac.compare_digest(signature, _csrf_signature(nonce))
+    return hmac.compare_digest(signature, _csrf_signature(nonce, session_id))

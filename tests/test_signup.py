@@ -125,7 +125,7 @@ def test_signup_short_password_is_not_echoed_back(client, extract_csrf):
 
 def test_signup_csrf_failures(client):
     base = {"username": "tester", "password": "password123"}
-    nonce = issue_csrf_token().partition(".")[0]
+    nonce = issue_csrf_token("").partition(".")[0]
     bad_tokens = [None, "", "garbage", f"{nonce}.{'0' * 64}"]
     for token in bad_tokens:
         data = dict(base)
@@ -150,7 +150,7 @@ def test_signup_closed(monkeypatch):
             data={
                 "username": "closeduser",
                 "password": "password123",
-                "csrf_token": issue_csrf_token(),
+                "csrf_token": issue_csrf_token(""),
             },
         )
         assert response.status_code == 403
@@ -172,7 +172,7 @@ def test_signup_post_when_logged_in_creates_nothing(signed_up_client, db):
         data={
             "username": "another",
             "password": "password123",
-            "csrf_token": issue_csrf_token(),
+            "csrf_token": issue_csrf_token(signed_up_client.cookies.get("threebeers_session")),
         },
         follow_redirects=False,
     )

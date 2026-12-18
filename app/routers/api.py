@@ -39,7 +39,7 @@ from app.checkins import (
 )
 from app.db import get_db
 from app.models import Checkin, Drink, Producer
-from app.security import get_current_user, verify_csrf_token
+from app.security import SESSION_COOKIE_NAME, get_current_user, verify_csrf_token
 from app.snapshot import (
     SCHEMA_VERSION,
     build_snapshot,
@@ -73,7 +73,8 @@ def _require_csrf(request: Request) -> None:
     """State-changing API writes are CSRF-protected like form POSTs (design.md
     §10). The token rides in a header: the client reads the one the page
     renders and echoes it back."""
-    if not verify_csrf_token(request.headers.get("x-csrf-token", "")):
+    session_id = request.cookies.get(SESSION_COOKIE_NAME, "")
+    if not verify_csrf_token(request.headers.get("x-csrf-token", ""), session_id):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
 

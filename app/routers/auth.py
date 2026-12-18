@@ -92,7 +92,7 @@ def signup_submit(
     display_name: str = Form(""),
     csrf_token: str = Form(""),
 ):
-    if not verify_csrf_token(csrf_token):
+    if not verify_csrf_token(csrf_token, request.cookies.get(SESSION_COOKIE_NAME, "")):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
     settings = request.app.state.settings
@@ -167,7 +167,7 @@ def login_submit(
     next: str = Form(""),
     csrf_token: str = Form(""),
 ):
-    if not verify_csrf_token(csrf_token):
+    if not verify_csrf_token(csrf_token, request.cookies.get(SESSION_COOKIE_NAME, "")):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
     settings = request.app.state.settings
@@ -204,7 +204,7 @@ def login_submit(
 
 @router.post("/logout")
 def logout_submit(request: Request, db: Session = Depends(get_db), csrf_token: str = Form("")):
-    if not verify_csrf_token(csrf_token):
+    if not verify_csrf_token(csrf_token, request.cookies.get(SESSION_COOKIE_NAME, "")):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
     session_id = request.cookies.get(SESSION_COOKIE_NAME)

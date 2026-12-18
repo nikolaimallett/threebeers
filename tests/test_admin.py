@@ -28,7 +28,8 @@ def test_admin_page_forbidden_for_non_admin(client, existing_user, log_in):
 
 def test_promote_by_non_admin_403(client, existing_user, log_in):
     log_in("tester", "password123")
-    response = client.post("/admin/users/whatever/promote", data={"csrf_token": issue_csrf_token()})
+    token = issue_csrf_token(client.cookies.get("threebeers_session"))
+    response = client.post("/admin/users/whatever/promote", data={"csrf_token": token})
     assert response.status_code == 403
 
 

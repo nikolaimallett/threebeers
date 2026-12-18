@@ -49,7 +49,7 @@ def update_profile(
     display_name: str = Form(""),
     csrf_token: str = Form(""),
 ):
-    if not verify_csrf_token(csrf_token):
+    if not verify_csrf_token(csrf_token, request.cookies.get(SESSION_COOKIE_NAME, "")):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
     user = get_current_user(request, db)
@@ -81,7 +81,7 @@ def change_password(
     new_password: str = Form(""),
     csrf_token: str = Form(""),
 ):
-    if not verify_csrf_token(csrf_token):
+    if not verify_csrf_token(csrf_token, request.cookies.get(SESSION_COOKIE_NAME, "")):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
     user = get_current_user(request, db)

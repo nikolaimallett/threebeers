@@ -35,7 +35,7 @@ from app.checkins import PAGE_SIZE, checkin_entries
 from app.db import get_db
 from app.models import Checkin, Drink, Producer, Tag, drink_tags
 from app.search import search_catalog, search_tags
-from app.security import get_current_user, verify_csrf_token
+from app.security import SESSION_COOKIE_NAME, get_current_user, verify_csrf_token
 from app.util import is_valid_id, new_id, parse_page, utcnow_iso
 
 router = APIRouter()
@@ -127,7 +127,7 @@ def producer_create(
     return_to: str = Form(""),
     csrf_token: str = Form(""),
 ):
-    if not verify_csrf_token(csrf_token):
+    if not verify_csrf_token(csrf_token, request.cookies.get(SESSION_COOKIE_NAME, "")):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
     user = get_current_user(request, db)
@@ -226,7 +226,7 @@ def producer_edit(
     notes: str = Form(""),
     csrf_token: str = Form(""),
 ):
-    if not verify_csrf_token(csrf_token):
+    if not verify_csrf_token(csrf_token, request.cookies.get(SESSION_COOKIE_NAME, "")):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
     if not is_valid_id(producer_id):
         raise HTTPException(status_code=404)
@@ -501,7 +501,7 @@ def drink_create(
     return_to: str = Form(""),
     csrf_token: str = Form(""),
 ):
-    if not verify_csrf_token(csrf_token):
+    if not verify_csrf_token(csrf_token, request.cookies.get(SESSION_COOKIE_NAME, "")):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
     user = get_current_user(request, db)
@@ -652,7 +652,7 @@ def drink_edit(
     tags: str = Form(""),
     csrf_token: str = Form(""),
 ):
-    if not verify_csrf_token(csrf_token):
+    if not verify_csrf_token(csrf_token, request.cookies.get(SESSION_COOKIE_NAME, "")):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
     if not is_valid_id(drink_id):
         raise HTTPException(status_code=404)

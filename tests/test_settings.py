@@ -13,7 +13,7 @@ def test_settings_page_requires_login(client):
 def test_profile_post_requires_login(client, db):
     response = client.post(
         "/settings/profile",
-        data={"display_name": "Hacker", "csrf_token": issue_csrf_token()},
+        data={"display_name": "Hacker", "csrf_token": issue_csrf_token("")},
         follow_redirects=False,
     )
     assert response.status_code == 303
@@ -27,7 +27,7 @@ def test_password_post_requires_login(client):
         data={
             "current_password": "password123",
             "new_password": "newpassword456",
-            "csrf_token": issue_csrf_token(),
+            "csrf_token": issue_csrf_token(""),
         },
         follow_redirects=False,
     )

@@ -56,7 +56,7 @@ def test_logout_csrf_failure(client):
 
 def test_logout_without_session_is_harmless(client):
     response = client.post(
-        "/logout", data={"csrf_token": issue_csrf_token()}, follow_redirects=False
+        "/logout", data={"csrf_token": issue_csrf_token("")}, follow_redirects=False
     )
     assert response.status_code == 303
     assert response.headers["location"] == "/login"
