@@ -306,18 +306,20 @@ and **producers** (name) — plus a normalized-substring **LIKE** fallback if FT
 (`design.md` §6). FTS matches each typed token as a **prefix** query — "mill" finds "Miller Lite" —
 so partial names work.
 
-**Surface 1 — search page** (`GET /search?q=&category=`), server-rendered:
+**Surface 1 — search page** (`GET /search?q=&category=&tag=`), server-rendered:
 
 **Entry:** search bar in the header (every page) · drinks index.
 
 **Happy path:**
 
-1. Type a query; optionally pick a **category**.
-2. Submit → `GET /search?q=<query>&category=<category>`. It's a plain GET form (works with JS
+1. Type a query; optionally pick a **category** and/or a **tag**.
+2. Submit → `GET /search?q=<query>&category=<category>&tag=<tag>`. It's a plain GET form (works with JS
    disabled); HTMX layers debounced partial updates on top when JS is on.
 3. Server runs the FTS5 query, ranked by **bm25** relevance.
 4. Render results in two sections — **Drinks** and **Producers**. The category filter applies to
-   **drinks only** (producers have no category).
+   **drinks only** (producers have no category); the tag filter narrows the drink results to drinks
+   carrying the tag — and a name that matches no tag narrows them to nothing, where an unknown
+   category is ignored.
 5. Tap a result → drink page or producer page.
 
 **Surface 2 — check-in drink picker** (covered under [Check-in](#check-in-m1)): local FTS5 first,
@@ -349,7 +351,7 @@ slug URL — `/drinks/miller-high-life` or `/producers/miller-brewing/miller-hig
 **Happy path:**
 
 1. Header: drink name · producer (link) · category · style · ABV · vintage (if set) · tags (if
-   any) · notes.
+   any — each links to the tag-filtered catalog) · notes.
 2. **Stats line:** check-in count + average rating (if any).
 3. Check-in list, newest first: user · rating · note · venue · time. Capped, with **"load
    more."**
@@ -419,6 +421,9 @@ slug URL — `/drinks/miller-high-life` or `/producers/miller-brewing/miller-hig
 **Variants:**
 
 - **Empty:** empty feed → first-run state + "log your first drink" CTA.
+- **Tag filter:** `/?tag=` narrows the feed to check-ins whose drink carries the tag — the page
+  shows the active tag with a clear link, and "load more" carries the filter. A name that matches
+  no tag → the filtered empty state.
 - **Offline:** cached page (stale-while-revalidate); queued check-ins show a "queued" indicator.
 - Pagination → "load more."
 

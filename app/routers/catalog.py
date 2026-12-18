@@ -21,6 +21,7 @@ from app.catalog import (
     find_live_drink_by_slug,
     find_live_producer_by_name,
     find_live_producer_by_slug,
+    find_tag_by_norm,
     normalize_name,
     producer_checkin_stats,
     resolve_tags,
@@ -32,7 +33,7 @@ from app.catalog import (
 )
 from app.checkins import PAGE_SIZE, checkin_entries
 from app.db import get_db
-from app.models import Checkin, Drink, Producer
+from app.models import Checkin, Drink, Producer, drink_tags
 from app.search import search_catalog, search_tags
 from app.security import get_current_user, verify_csrf_token
 from app.util import new_id, parse_page, utcnow_iso
@@ -350,19 +351,33 @@ def producer_drink_detail(
 
 
 @router.get("/drinks")
-def drinks_index(request: Request, db: Session = Depends(get_db)):
-    drinks = list(
-        db.scalars(
-            select(Drink)
-            .where(Drink.active == 1, Drink.merged_into.is_(None))
-            .options(selectinload(Drink.producer))
-            .order_by(Drink.name)
-        )
+def drinks_index(request: Request, db: Session = Depends(get_db), tag: str = ""):
+    """The drinks index. `?tag=` narrows the list to drinks carrying the tag;
+    a name that matches no tag shows the empty list, not the full one — the
+    filter is honest about itself (design.md §5)."""
+    tag = tag.strip()
+    tag_norm = normalize_name(tag) if tag else ""
+    tag_row = find_tag_by_norm(db, tag_norm) if tag_norm else None
+    statement = (
+        select(Drink)
+        .where(Drink.active == 1, Drink.merged_into.is_(None))
+        .options(selectinload(Drink.producer))
+        .order_by(Drink.name)
     )
+    if tag_norm and tag_row is None:
+        drinks: list[Drink] = []
+    else:
+        if tag_row is not None:
+            statement = statement.where(
+                Drink.id.in_(
+                    select(drink_tags.c.drink_id).where(drink_tags.c.tag_id == tag_row.id)
+                )
+            )
+        drinks = list(db.scalars(statement))
     return request.app.state.templates.TemplateResponse(
         request,
         "drinks.html",
-        {"user": get_current_user(request, db), "drinks": drinks},
+        {"user": get_current_user(request, db), "drinks": drinks, "tag": tag if tag_norm else ""},
     )
 
 

@@ -158,6 +158,12 @@ def resolve_tags(db: Session, names: list[str], created_by: str) -> list[Tag]:
     return tags
 
 
+def find_tag_by_norm(db: Session, name_norm: str) -> Tag | None:
+    """The tag with this normalized name — at most one (the dedupe rule), so
+    a `?tag=` filter value resolves to a row or to nothing."""
+    return db.scalar(select(Tag).where(Tag.name_norm == name_norm))
+
+
 # --- drink page stats ----------------------------------------------------------------
 
 

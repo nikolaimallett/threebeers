@@ -3,7 +3,8 @@
 from sqlalchemy import select
 
 from app.checkins import PAGE_SIZE
-from app.models import User
+from app.models import Drink, Tag, User
+from app.util import new_id, utcnow_iso
 
 
 def test_timeline_requires_login(client):
@@ -90,6 +91,72 @@ def test_timeline_page_garbage_falls_back_to_first(signed_up_client, db, drink, 
         response = signed_up_client.get("/", params={"page": page})
         assert response.status_code == 200
         assert "the one" in response.text
+
+
+def test_timeline_filters_by_tag(signed_up_client, db, drink, seed_checkin):
+    user = db.scalar(select(User))
+    tag = Tag(
+        id=new_id(), name="Hoppy", name_norm="hoppy", created_by="seed", created_at=utcnow_iso()
+    )
+    db.add(tag)
+    db.commit()
+    drink.tags = [tag]
+    db.commit()
+    seed_checkin(drink, user_id=user.id, note="tagged-hit")
+    other = Drink(
+        id=new_id(),
+        name="Test Cider",
+        name_norm="test cider",
+        producer_id=drink.producer_id,
+        category="cider",
+        created_by="seed",
+        created_at=utcnow_iso(),
+    )
+    db.add(other)
+    db.commit()
+    seed_checkin(other, user_id=user.id, note="untagged-miss")
+    response = signed_up_client.get("/", params={"tag": "Hoppy"})
+    assert response.status_code == 200
+    assert "tagged-hit" in response.text
+    assert "untagged-miss" not in response.text
+    # The page names the active tag and offers the way out.
+    assert "Tag: Hoppy" in response.text
+    assert '<a href="/">Clear</a>' in response.text
+
+
+def test_timeline_tag_filter_unknown_name(signed_up_client, db, drink, seed_checkin):
+    user = db.scalar(select(User))
+    seed_checkin(drink, user_id=user.id, note="the-hidden-one")
+    # The filter is honest: a name that matches no tag shows the empty feed,
+    # not the full one.
+    response = signed_up_client.get("/", params={"tag": "zzznope"})
+    assert response.status_code == 200
+    assert "No check-ins tagged zzznope." in response.text
+    assert "the-hidden-one" not in response.text
+
+
+def test_timeline_load_more_carries_the_tag(signed_up_client, db, drink, seed_checkin):
+    user = db.scalar(select(User))
+    tag = Tag(
+        id=new_id(), name="Hoppy", name_norm="hoppy", created_by="seed", created_at=utcnow_iso()
+    )
+    db.add(tag)
+    db.commit()
+    drink.tags = [tag]
+    db.commit()
+    for index in range(PAGE_SIZE + 5):
+        seed_checkin(
+            drink,
+            user_id=user.id,
+            created_at=f"2026-12-{index + 1:02d}T10:00:00.000000+00:00",
+            note=f"note {index:02d}",
+        )
+    response = signed_up_client.get("/", params={"tag": "Hoppy"})
+    # The filter rides the pagination link.
+    assert "?page=2&amp;tag=Hoppy" in response.text
+    response = signed_up_client.get("/", params={"tag": "Hoppy", "page": "2"})
+    assert "note 04" in response.text
+    assert "note 24" not in response.text
 
 
 def test_timeline_after_checkin(signed_up_client, drink, extract_csrf):

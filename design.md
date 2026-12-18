@@ -217,11 +217,14 @@ account.**
 - `GET /drinks`, `GET /drinks/{ref}`, `GET /producers`, `GET /producers/{ref}` — catalog pages.
   `{ref}` is the row id or the name slug ("miller-high-life"); an ambiguous drink slug — two
   producers, one drink name — redirects to the search page. `GET /producers/{slug}/{drink-slug}`
-  is a drink under its producer, same page.
-- `GET /search?q=&category=` — server-side search (FTS5 over drinks/producers with a normalized-
+  is a drink under its producer, same page. `GET /drinks?tag=` narrows the list to drinks
+  carrying the tag; a name that matches no tag shows the empty list, not the full one.
+- `GET /search?q=&category=&tag=` — server-side search (FTS5 over drinks/producers with a normalized-
   substring LIKE fallback; HTMX partial results); returns drinks + producers. Each typed FTS token
   is a prefix query ("mill" finds "Miller Lite"), so partial names work. The category filter
-  applies to drinks only (producers have no category). The FTS5 indexes (`drinks_fts`,
+  applies to drinks only (producers have no category); the tag filter narrows the drink results to
+  drinks carrying the tag — drinks only too, and a name that matches no tag narrows them to
+  nothing, where an unknown category is ignored. The FTS5 indexes (`drinks_fts`,
   `producers_fts`) are derived objects kept in sync by triggers and rebuildable from the core
   tables; the migration skips them when the SQLite build lacks FTS5, and search then runs on the
   LIKE fallback. Results are capped at 100 per section.
@@ -236,7 +239,8 @@ account.**
 
 **Session-authenticated:**
 
-- `GET /` — timeline. M1: self-only; M4: widened to followed users + self.
+- `GET /` — timeline; `?tag=` narrows it to check-ins whose drink carries the tag (a name that
+  matches no tag shows the empty feed). M1: self-only; M4: widened to followed users + self.
 - `GET /u/{username}` — profile with check-in history (login required).
 - `GET /checkins/{id}` — check-in detail (M1).
 - `POST /checkins/{id}/delete` — soft delete (tombstone), owner only (M1).

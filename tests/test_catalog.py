@@ -526,6 +526,19 @@ def test_drink_detail_shows_tags(signed_up_client, db, extract_csrf, create_prod
     assert "Semisweet" in page.text
 
 
+def test_drink_detail_tags_link_to_filtered_catalog(
+    signed_up_client, db, extract_csrf, create_producer
+):
+    # Each tag on the drink page links to the tag-filtered drinks index.
+    producer = create_producer()
+    response = _create_drink_with_tags(signed_up_client, extract_csrf, producer, "Semisweet")
+    assert response.status_code == 303
+    db.expire_all()
+    drink = db.scalar(select(Drink))
+    page = signed_up_client.get(f"/drinks/{drink.id}")
+    assert 'href="/drinks?tag=Semisweet"' in page.text
+
+
 def test_drink_create_bad_values(signed_up_client, db, extract_csrf, create_producer):
     producer = create_producer()
     html = signed_up_client.get("/drinks/new").text
@@ -1010,6 +1023,38 @@ def test_drinks_index_empty(client):
     response = client.get("/drinks")
     assert response.status_code == 200
     assert "No drinks yet." in response.text
+
+
+def test_drinks_index_filters_by_tag(client, db):
+    producer = _make_producer(db)
+    tagged = _make_drink(db, producer, "Hoppy Beer")
+    _make_drink(db, producer, "Plain Beer")
+    tag = Tag(
+        id=new_id(), name="Hoppy", name_norm="hoppy", created_by="seed", created_at=utcnow_iso()
+    )
+    db.add(tag)
+    db.commit()
+    tagged.tags = [tag]
+    db.commit()
+
+    response = client.get("/drinks", params={"tag": "Hoppy"})
+    assert response.status_code == 200
+    assert "Hoppy Beer" in response.text
+    assert "Plain Beer" not in response.text
+    # The page names the active tag and offers the way out.
+    assert "Tag: Hoppy" in response.text
+    assert '<a href="/drinks">Clear</a>' in response.text
+
+
+def test_drinks_index_tag_filter_unknown_name(client, db):
+    producer = _make_producer(db)
+    _make_drink(db, producer)
+    # The filter is honest: a name that matches no tag shows the empty list,
+    # not the full one.
+    response = client.get("/drinks", params={"tag": "zzznope"})
+    assert response.status_code == 200
+    assert "No drinks tagged zzznope." in response.text
+    assert "Test Beer" not in response.text
 
 
 def test_producers_index_lists_live_sorted(client, db):

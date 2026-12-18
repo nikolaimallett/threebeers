@@ -7,6 +7,10 @@
 
 <div id="offline-status"></div>
 
+{% if tag %}
+<p>Tag: {{ tag }} · <a href="/">Clear</a></p>
+{% endif %}
+
 {% if entries %}
 <ul class="checkin-list">
   {% for entry in entries %}
@@ -14,9 +18,11 @@
   {% endfor %}
 </ul>
 {% if next_page %}
-<p><a href="/?page={{ next_page }}">Load more</a></p>
+<p><a href="/?page={{ next_page }}{% if tag %}&amp;tag={{ tag|urlencode }}{% endif %}">Load more</a></p>
 {% endif %}
 <p><a href="/checkins/new">Log a drink</a></p>
+{% elif tag %}
+<p>No check-ins tagged {{ tag }}.</p>
 {% else %}
 <p>Welcome, {{ user.display_name or user.username }}.</p>
 <p><a href="/checkins/new">Log your first drink.</a></p>

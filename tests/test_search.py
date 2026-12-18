@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from app.catalog import normalize_name
 from app.config import get_settings
 from app.main import create_app
-from app.models import Drink, Producer
+from app.models import Drink, Producer, Tag
 from app.search import RESULT_LIMIT
 from app.util import new_id, utcnow_iso
 
@@ -150,6 +150,57 @@ def test_search_category_filter_applies_to_drinks_only(signed_up_client, db):
     assert "Cascade Brewing" in response.text
 
 
+def test_search_tag_filter_applies_to_drinks_only(signed_up_client, db):
+    # Mirrors the category filter's contract, for tags: drinks narrow,
+    # producers do not.
+    _, tagged = _seed_catalog(db, drink_name="Test Beer")
+    _seed_catalog(db, producer_name="Cider Works", drink_name="Test Cider")
+    tag = Tag(
+        id=new_id(), name="Hoppy", name_norm="hoppy", created_by="seed", created_at=utcnow_iso()
+    )
+    db.add(tag)
+    db.commit()
+    tagged.tags = [tag]
+    db.commit()
+    response = signed_up_client.get("/search", params={"q": "test", "tag": "hoppy"})
+    assert "Test Beer" in response.text
+    assert "Test Cider" not in response.text
+    # Producers have no tags: the filter must not hide them.
+    response = signed_up_client.get("/search", params={"q": "cascade", "tag": "hoppy"})
+    assert "<h2>Producers</h2>" in response.text
+    assert "Cascade Brewing" in response.text
+
+
+def test_search_tag_filter_unknown_name_narrows_to_nothing(signed_up_client, db):
+    # An unknown category is ignored (an enum); a tag is typed text, and a
+    # name that matches nothing narrows the drink results to nothing.
+    _seed_catalog(db)
+    response = signed_up_client.get("/search", params={"q": "pale", "tag": "zzznope"})
+    assert "No results." in response.text
+    # Producers still show: the filter applies to drinks only.
+    response = signed_up_client.get("/search", params={"q": "cascade", "tag": "zzznope"})
+    assert "Cascade Brewing" in response.text
+
+
+def test_search_page_offers_a_tag_select(client, db):
+    db.add(
+        Tag(
+            id=new_id(),
+            name="Hoppy",
+            name_norm="hoppy",
+            created_by="seed",
+            created_at=utcnow_iso(),
+        )
+    )
+    db.commit()
+    response = client.get("/search")
+    assert 'name="tag"' in response.text
+    assert '<option value="Hoppy">' in response.text
+    # The selection survives the round trip through the normalized name.
+    response = client.get("/search", params={"tag": "hoppy"})
+    assert '<option value="Hoppy" selected>' in response.text
+
+
 def test_search_no_results_shows_empty_state(signed_up_client, db):
     _seed_catalog(db)
     response = signed_up_client.get("/search", params={"q": "zzznope"})
@@ -217,6 +268,27 @@ def test_fts_search_matches_style(migrated_app, migrated_client):
         _, drink = _seed_catalog(db, drink_name="Test Beer", style="Hazy IPA")
     response = migrated_client.get("/search", params={"q": "hazy"})
     assert "/drinks/test-beer" in response.text
+
+
+def test_fts_search_tag_filter(migrated_app, migrated_client):
+    with migrated_app.state.session_factory() as db:
+        _, drink = _seed_catalog(db)
+        tag = Tag(
+            id=new_id(),
+            name="Hoppy",
+            name_norm="hoppy",
+            created_by="seed",
+            created_at=utcnow_iso(),
+        )
+        db.add(tag)
+        db.commit()
+        drink.tags = [tag]
+        db.commit()
+    response = migrated_client.get("/search", params={"q": "pale", "tag": "hoppy"})
+    assert "/drinks/test-pale-ale" in response.text
+    # A name that matches no tag narrows the drink results to nothing.
+    response = migrated_client.get("/search", params={"q": "pale", "tag": "zzznope"})
+    assert "No results." in response.text
 
 
 def test_fts_search_excludes_merged_drink(migrated_app, migrated_client):
