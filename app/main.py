@@ -36,7 +36,7 @@ from app.security import (
     issue_csrf_token,
     set_session_cookie,
 )
-from app.users import bootstrap_admin
+from app.users import bootstrap_admin, username_taken
 
 STATIC_DIR = Path(__file__).parent / "static"
 TEMPLATES_DIR = Path(__file__).parent / "templates"
@@ -83,6 +83,21 @@ def create_app() -> FastAPI:
             )
         # Bootstrap the first admin on startup (design.md §7).
         with app.state.session_factory() as db:
+            # While signup is open the bootstrap name is first-come-first-
+            # served: whoever signs up with it first becomes admin (the signup
+            # route grants it, and the sweep below promotes it). Warn while
+            # the name is still unclaimed — that is the window where it can be
+            # taken (design.md §7).
+            if settings.admin_user and settings.signup_open and not username_taken(
+                db, settings.admin_user
+            ):
+                logger.warning(
+                    "THREEBEERS_ADMIN_USER=%s names no user yet, and signup is "
+                    "open: whoever signs up with this username first becomes "
+                    "admin. Sign up with it now, or close signup until you do "
+                    "(THREEBEERS_ALLOW_SIGNUP=0) — see design.md §7.",
+                    settings.admin_user,
+                )
             bootstrap_admin(db, settings.admin_user)
         yield
 

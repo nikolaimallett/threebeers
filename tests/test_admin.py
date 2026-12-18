@@ -1,3 +1,5 @@
+import logging
+
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
@@ -329,3 +331,66 @@ def test_signup_other_username_stays_non_admin(monkeypatch, extract_csrf):
         )
     with application.state.session_factory() as db:
         assert db.scalar(select(User)).is_admin == 0
+
+
+def _admin_warnings(caplog) -> list[str]:
+    """The startup warnings that mention the bootstrap name."""
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno >= logging.WARNING and "THREEBEERS_ADMIN_USER" in record.getMessage()
+    ]
+
+
+def test_startup_warns_when_the_admin_name_is_unclaimed(monkeypatch, caplog):
+    """The squatting window (design.md §7): the name is configured, nobody
+    holds it yet, and signup is open — whoever signs up with it first becomes
+    admin. The startup warns so the operator can claim it or close signup."""
+    monkeypatch.setenv("THREEBEERS_ADMIN_USER", "root")
+    get_settings.cache_clear()
+    application = create_app()
+    Base.metadata.create_all(application.state.engine)
+    with caplog.at_level(logging.WARNING):
+        with TestClient(application):  # the startup sweep runs here
+            pass
+    warnings = _admin_warnings(caplog)
+    assert len(warnings) == 1
+    assert "root" in warnings[0]
+
+
+def test_startup_is_silent_when_the_admin_name_is_taken(monkeypatch, caplog):
+    """Once the name is held, the window has closed — no warning (the sweep
+    still promotes a non-admin holder, as before)."""
+    monkeypatch.setenv("THREEBEERS_ADMIN_USER", "root")
+    get_settings.cache_clear()
+    application = create_app()
+    Base.metadata.create_all(application.state.engine)
+    with application.state.session_factory() as db:
+        db.add(
+            User(
+                id=new_id(),
+                username="root",
+                password_hash=hash_password("password123"),
+                is_admin=0,  # the sweep promotes it; the warning stays quiet
+                created_at=utcnow_iso(),
+            )
+        )
+        db.commit()
+    with caplog.at_level(logging.WARNING):
+        with TestClient(application):
+            pass
+    assert _admin_warnings(caplog) == []
+
+
+def test_startup_is_silent_when_signup_is_closed(monkeypatch, caplog):
+    """With signup closed nobody can take the name, so there is no window to
+    warn about."""
+    monkeypatch.setenv("THREEBEERS_ADMIN_USER", "root")
+    monkeypatch.setenv("THREEBEERS_ALLOW_SIGNUP", "0")
+    get_settings.cache_clear()
+    application = create_app()
+    Base.metadata.create_all(application.state.engine)
+    with caplog.at_level(logging.WARNING):
+        with TestClient(application):
+            pass
+    assert _admin_warnings(caplog) == []

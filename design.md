@@ -419,7 +419,10 @@ Single Dockerfile (python:3.12-slim base):
     compose file sets `/data/threebeers.db`).
   - `THREEBEERS_ADMIN_USER` (optional) — bootstraps the first admin by setting `is_admin`: on
     startup an existing user with that username is made admin, and a signup with that username is
-    admin from the start. Additive and idempotent — it never demotes.
+    admin from the start. Additive and idempotent — it never demotes. While signup is open the name
+    is first-come-first-served: whoever signs up with it first becomes admin, so claim it before
+    opening signup, or close signup until you have. The server warns at startup while the name is
+    unclaimed and signup is open.
   - `THREEBEERS_BASE_URL` — the instance's public base URL, used to build absolute links
     and to decide the session cookie `Secure` flag. Instances behind a TLS-terminating
     reverse proxy (Caddy, NGINX) must set it to the public https URL: the proxy forwards

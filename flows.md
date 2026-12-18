@@ -174,7 +174,9 @@ get a 403.
 
 - **Admin identity** is an `is_admin` column on `users` (`design.md` §4). `THREEBEERS_ADMIN_USER`
   bootstraps the first admin by setting it; additional admins are promoted through the admin area
-  (`POST /admin/users/{id}/promote`, `design.md` §5).
+  (`POST /admin/users/{id}/promote`, `design.md` §5). While signup is open the bootstrap name is
+  first-come-first-served: whoever signs up with it first becomes admin — the server warns at
+  startup while the name is unclaimed (`design.md` §7).
 - **Deleted accounts keep their check-ins, anonymized** — check-ins render under a "deleted user"
   placeholder with no profile link. History and drink stats survive. See [Privacy model](#privacy-model).
 - Promotion is additive — there is no demote in v1.
