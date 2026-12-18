@@ -295,8 +295,9 @@ user can edit a row.
 - **Error:** a rename colliding with another row → inline error, form preserved (the dedupe check
   excludes the row being edited); validation error → form preserved.
 - **Merged:** editing a merged row is refused — it has been replaced, not edited.
+- **Offline:** the edit queues in the outbox and flushes when connected (design.md §6).
 
-**Exit:** on the edited row's page.
+**Exit:** on the edited row's page; offline, on the timeline with the edit queued.
 
 ### Search (M1)
 

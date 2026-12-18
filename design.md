@@ -304,6 +304,10 @@ after a dropped connection never duplicates.
   resolved to tag rows on create — a name that matches nothing becomes a new tag, deduped
   case-insensitively. A name that duplicates an existing row under a different id is refused
   (`422`); the client surfaces the item as stuck rather than dropping it.
+- `POST /api/drinks/{id}`, `POST /api/producers/{id}` — apply an edit flushed from the outbox
+  (design.md §6): the row is addressed by its id, and re-posting the same edit lands the same row.
+  A rename re-runs the dedupe check excluding that row; a merged row is refused (`409`); a missing
+  row is `404`.
 - `DELETE /api/checkins/{id}` — soft delete (sets tombstone), also queued in the outbox when offline;
   represented in batches as `{id, deleted: true}`. Owner-only; idempotent.
 - `GET /api/barcode/{code}` — M5: server-side proxy that queries the external source, caches, and
@@ -349,12 +353,14 @@ file, not IndexedDB)
   FTS5 queries against the local copy, with a category filter. The snapshot holds live rows only, so
   its tables carry no active/merged or normalized-name columns; the LIKE fallback (used only if FTS
   fails to initialize) is therefore a plain case-insensitive substring of the name.
-- `outbox` — queued check-ins, deletes, and offline-created drinks/producers:
-  `{ id, op: 'checkin'|'delete'|'drink'|'producer', payload, created_at, status: 'pending'|'sent'|'stuck', last_error }`
+- `outbox` — queued check-ins, deletes, offline-created drinks/producers, and edits to them:
+  `{ id, op: 'checkin'|'delete'|'drink'|'producer'|'drink_update'|'producer_update', payload, created_at, status: 'pending'|'sent'|'stuck', last_error }`
   (IndexedDB). An offline-created drink or producer flushes through `POST /api/drinks` /
-  `POST /api/producers` on its client-generated id before any check-in that points at it. A drink's
-  payload may carry `tags` (names); the server resolves them on flush — there is no drink-edit
-  flow, so tags only ride the creation record.
+  `POST /api/producers` on its client-generated id before any check-in that points at it. An edit
+  flushes through `POST /api/drinks/{id}` / `POST /api/producers/{id}`, and the queue is walked
+  oldest-first, so a create always lands before an edit of it. A drink's payload may carry `tags`
+  (names); the server resolves them on flush — the creation record and the edit record both carry
+  them.
 - `meta` — snapshot watermark + ETag (IndexedDB).
 
 ### Client behavior

@@ -7,7 +7,7 @@ import sqlite3
 import pytest
 from sqlalchemy import func, select
 
-from app.models import Checkin, Drink, Tag
+from app.models import Checkin, Drink, Producer, Tag
 from app.routers.api import SNAPSHOT_FILENAME
 from app.snapshot import SCHEMA_VERSION
 from app.util import new_id, utcnow_iso
@@ -580,6 +580,189 @@ def test_producers_reject_a_traversal_id(authed):
         headers={"X-CSRF-Token": token},
     )
     assert response.status_code == 422
+
+
+# --- catalog edits ------------------------------------------------------------------
+
+
+def test_drink_update_requires_login(client, drink):
+    assert client.post(f"/api/drinks/{drink.id}", json={}).status_code == 401
+
+
+def test_drink_update_requires_csrf(authed, drink):
+    client, _ = authed
+    response = client.post(f"/api/drinks/{drink.id}", json={"name": "X", "category": "beer"})
+    assert response.status_code == 400
+
+
+def test_drink_update_applies(authed, drink, db):
+    client, token = authed
+    response = client.post(
+        f"/api/drinks/{drink.id}",
+        json={"name": "Renamed Beer", "category": "cider", "tags": ["Semisweet"], "abv": 4.5},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 200
+    assert response.json() == {"id": drink.id, "updated": True}
+    db.expire_all()
+    row = db.get(Drink, drink.id)
+    assert row.name == "Renamed Beer"
+    assert row.name_norm == "renamed beer"
+    assert row.category == "cider"
+    assert row.abv == 4.5
+    assert [tag.name for tag in row.tags] == ["Semisweet"]
+    assert row.updated_at is not None  # the edit is stamped
+
+
+def test_drink_update_is_idempotent(authed, drink):
+    # Re-posting the same edit lands the same row: the rename's dedupe check
+    # excludes the row itself, so the retry is not a collision with itself.
+    client, token = authed
+    payload = {"name": "Renamed Beer", "category": "beer"}
+    headers = {"X-CSRF-Token": token}
+    first = client.post(f"/api/drinks/{drink.id}", json=payload, headers=headers)
+    second = client.post(f"/api/drinks/{drink.id}", json=payload, headers=headers)
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert second.json()["updated"] is True
+
+
+def test_drink_update_rename_to_own_name_is_not_a_collision(authed, drink):
+    client, token = authed
+    response = client.post(
+        f"/api/drinks/{drink.id}",
+        json={"name": "test BEER!", "category": "beer"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 200
+
+
+def test_drink_update_rename_collision(authed, drink, db):
+    client, token = authed
+    other = Drink(
+        id=new_id(),
+        name="Test Lager",
+        name_norm="test lager",
+        producer_id=drink.producer_id,
+        category="beer",
+        created_by="seed",
+        created_at=utcnow_iso(),
+    )
+    db.add(other)
+    db.commit()
+    response = client.post(
+        f"/api/drinks/{drink.id}",
+        json={"name": "Test Lager", "category": "beer"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 422
+    db.expire_all()
+    assert db.get(Drink, drink.id).name == "Test Beer"  # unchanged
+
+
+def test_drink_update_refuses_merged(authed, drink, db):
+    client, token = authed
+    drink.merged_into = drink.id
+    db.commit()
+    response = client.post(
+        f"/api/drinks/{drink.id}",
+        json={"name": "X", "category": "beer"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 409
+
+
+def test_drink_update_missing_row(authed):
+    client, token = authed
+    response = client.post(
+        f"/api/drinks/{new_id()}",
+        json={"name": "X", "category": "beer"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 404
+
+
+def test_producer_update_requires_login(client, producer):
+    assert client.post(f"/api/producers/{producer.id}", json={}).status_code == 401
+
+
+def test_producer_update_requires_csrf(authed, producer):
+    client, _ = authed
+    response = client.post(f"/api/producers/{producer.id}", json={"name": "X", "kind": "brewery"})
+    assert response.status_code == 400
+
+
+def test_producer_update_applies(authed, producer, db):
+    client, token = authed
+    response = client.post(
+        f"/api/producers/{producer.id}",
+        json={"name": "Renamed Brewery", "kind": "winery", "location": "Portland"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 200
+    assert response.json() == {"id": producer.id, "updated": True}
+    db.expire_all()
+    row = db.get(Producer, producer.id)
+    assert row.name == "Renamed Brewery"
+    assert row.name_norm == "renamed brewery"
+    assert row.kind == "winery"
+    assert row.location == "Portland"
+    assert row.updated_at is not None  # the edit is stamped
+
+
+def test_producer_update_is_idempotent(authed, producer):
+    client, token = authed
+    payload = {"name": "Renamed Brewery", "kind": "brewery"}
+    headers = {"X-CSRF-Token": token}
+    first = client.post(f"/api/producers/{producer.id}", json=payload, headers=headers)
+    second = client.post(f"/api/producers/{producer.id}", json=payload, headers=headers)
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert second.json()["updated"] is True
+
+
+def test_producer_update_rename_collision(authed, producer, db):
+    client, token = authed
+    other = Producer(
+        id=new_id(),
+        name="Other Brewery",
+        name_norm="other brewery",
+        kind="brewery",
+        created_by="seed",
+        created_at=utcnow_iso(),
+    )
+    db.add(other)
+    db.commit()
+    response = client.post(
+        f"/api/producers/{producer.id}",
+        json={"name": "Other Brewery", "kind": "brewery"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 422
+    db.expire_all()
+    assert db.get(Producer, producer.id).name == "Test Brewery"  # unchanged
+
+
+def test_producer_update_refuses_merged(authed, producer, db):
+    client, token = authed
+    producer.merged_into = producer.id
+    db.commit()
+    response = client.post(
+        f"/api/producers/{producer.id}",
+        json={"name": "X", "kind": "brewery"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 409
+
+
+def test_producer_update_missing_row(authed):
+    client, token = authed
+    response = client.post(
+        f"/api/producers/{new_id()}",
+        json={"name": "X", "kind": "brewery"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 404
 
 
 # --- check-in delete --------------------------------------------------------------

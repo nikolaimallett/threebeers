@@ -83,6 +83,20 @@
     postProducer: async function (record) {
       return postCatalog("/api/producers", withId(record));
     },
+    updateDrink: async function (record) {
+      // The row is addressed by its own id in the path; the payload carries
+      // the edited fields (design.md §5).
+      return postCatalog(
+        "/api/drinks/" + encodeURIComponent(record.payload.drink_id),
+        record.payload
+      );
+    },
+    updateProducer: async function (record) {
+      return postCatalog(
+        "/api/producers/" + encodeURIComponent(record.payload.producer_id),
+        record.payload
+      );
+    },
     deleteCheckin: async function (record) {
       var response = await fetch("/api/checkins/" + encodeURIComponent(record.payload.checkin_id), {
         method: "DELETE",
@@ -276,6 +290,50 @@
     return record.id;
   }
 
+  // Queue a drink edit made while offline. The row already exists — its id
+  // rides in the form's action — so this is a separate op that flushes after
+  // any create that precedes it (design.md §6). The local catalog is left to
+  // the changes delta that follows the flush.
+  async function queueDrinkUpdate(form, drinkId) {
+    var abv = form.querySelector('input[name="abv"]').value.trim();
+    var vintage = form.querySelector('input[name="vintage"]').value.trim();
+    await saveRecord({
+      id: newId(),
+      op: "drink_update",
+      payload: {
+        drink_id: drinkId,
+        name: form.querySelector('input[name="name"]').value,
+        category: form.querySelector('select[name="category"]').value,
+        tags: tagNames(form.querySelector('input[name="tags"]').value),
+        style: form.querySelector('input[name="style"]').value || null,
+        abv: abv === "" ? null : toNumber(abv),
+        vintage: vintage === "" ? null : toNumber(vintage),
+        notes: form.querySelector('textarea[name="notes"]').value || null,
+      },
+      created_at: new Date().toISOString(),
+      status: "pending",
+      last_error: null,
+    });
+  }
+
+  // Queue a producer edit made while offline.
+  async function queueProducerUpdate(form, producerId) {
+    await saveRecord({
+      id: newId(),
+      op: "producer_update",
+      payload: {
+        producer_id: producerId,
+        name: form.querySelector('input[name="name"]').value,
+        kind: form.querySelector('select[name="kind"]').value,
+        location: form.querySelector('input[name="location"]').value || null,
+        notes: form.querySelector('textarea[name="notes"]').value || null,
+      },
+      created_at: new Date().toISOString(),
+      status: "pending",
+      last_error: null,
+    });
+  }
+
   // --- flushing --------------------------------------------------------------
 
   async function flush() {
@@ -309,6 +367,8 @@
     delete: "deletion",
     drink: "drink",
     producer: "producer",
+    drink_update: "drink edit",
+    producer_update: "producer edit",
   };
 
   function queuedCopy(records) {
@@ -612,6 +672,37 @@
     );
   }
 
+  // The edit form queues offline like the others. Its action names the row it
+  // edits (/drinks/{id}/edit or /producers/{id}/edit), so the id is read from
+  // the action rather than a field. Offline, the queued edit syncs when
+  // connected; the browser leaves for the timeline either way.
+  function wireEditForm() {
+    var form = document.querySelector('form[action$="/edit"]');
+    if (!form) {
+      return;
+    }
+    var match = form.action.match(/\/(drinks|producers)\/([^/]+)\/edit$/);
+    if (!match) {
+      return;
+    }
+    var isDrink = match[1] === "drinks";
+    var rowId = match[2];
+    form.addEventListener("submit", function (event) {
+      if (navigator.onLine) {
+        return;
+      }
+      event.preventDefault();
+      var queue = isDrink ? queueDrinkUpdate : queueProducerUpdate;
+      queue(form, rowId)
+        .then(function () {
+          window.location = "/";
+        })
+        .catch(function () {
+          form.submit();
+        });
+    });
+  }
+
   // --- filling forms from the outbox -------------------------------------------
 
   // The check-in form re-opened after an offline drink creation carries the
@@ -689,6 +780,7 @@
         wireDeleteForm();
         wireDrinkForm();
         wireCreateForm('form[action="/producers/new"]', queueProducer, producerRedirect);
+        wireEditForm();
         fillQueuedDrinkIntoCheckinForm();
         fillQueuedProducerIntoDrinkForm();
         return render();

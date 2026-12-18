@@ -484,3 +484,115 @@ async def post_producers(request: Request, db: Session = Depends(get_db)):
     )
     db.commit()
     return {"id": producer_id, "created": True}
+
+
+# --- catalog edits ------------------------------------------------------------------
+
+
+@router.post("/drinks/{drink_id}")
+async def update_drink(request: Request, drink_id: str, db: Session = Depends(get_db)):
+    """Apply an offline drink edit (design.md §5): the row is addressed by its
+    id, so a rename re-runs the dedupe check excluding this row and a merged
+    row is refused. Re-posting the same edit lands the same row."""
+    user = _require_user(request, db)
+    _require_csrf(request)
+    drink = db.get(Drink, drink_id)
+    if drink is None:
+        raise HTTPException(status_code=404, detail="That drink doesn't exist.")
+    if drink.merged_into is not None:
+        raise HTTPException(status_code=409, detail="That drink was merged into another.")
+    body = await _json_body(request)
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Expected a JSON object.")
+
+    name = body.get("name", "")
+    if (error := validate_name(name) if isinstance(name, str) else "Name is required.") is not None:
+        raise HTTPException(status_code=422, detail=error)
+    category = body.get("category", "")
+    if (error := validate_category(category)) is not None:
+        raise HTTPException(status_code=422, detail=error)
+
+    raw_tags = body.get("tags") or []
+    if not isinstance(raw_tags, list) or not all(isinstance(tag, str) for tag in raw_tags):
+        raise HTTPException(status_code=422, detail="Tags must be a list of names.")
+
+    abv_value: float | None = None
+    raw_abv = body.get("abv")
+    if raw_abv is not None:
+        try:
+            abv_value = float(raw_abv)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="ABV must be a number.")
+        if (error := validate_abv(abv_value)) is not None:
+            raise HTTPException(status_code=422, detail=error)
+
+    vintage_value: int | None = None
+    raw_vintage = body.get("vintage")
+    if raw_vintage is not None:
+        try:
+            vintage_value = int(raw_vintage)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="Vintage must be a whole number.")
+        if (error := validate_vintage(vintage_value)) is not None:
+            raise HTTPException(status_code=422, detail=error)
+
+    normalized = normalize_name(name)
+    duplicate = find_duplicate_drink(db, drink.producer_id, normalized)
+    if duplicate is not None and duplicate.id != drink.id:
+        raise HTTPException(
+            status_code=422,
+            detail="A drink with this name already exists for this producer.",
+        )
+
+    drink.name = name.strip()
+    drink.name_norm = normalized
+    drink.category = category
+    drink.style = _optional_text(body, "style")
+    drink.abv = abv_value
+    drink.vintage = vintage_value
+    drink.notes = _optional_text(body, "notes")
+    drink.tags = resolve_tags(db, clean_tag_names(raw_tags), user.id)
+    drink.updated_at = utcnow_iso()
+    db.commit()
+    return {"id": drink.id, "updated": True}
+
+
+@router.post("/producers/{producer_id}")
+async def update_producer(request: Request, producer_id: str, db: Session = Depends(get_db)):
+    """Apply an offline producer edit (design.md §5): a rename re-runs the
+    dedupe check excluding this row and a merged row is refused. Re-posting the
+    same edit lands the same row."""
+    _require_user(request, db)
+    _require_csrf(request)
+    producer = db.get(Producer, producer_id)
+    if producer is None:
+        raise HTTPException(status_code=404, detail="That producer doesn't exist.")
+    if producer.merged_into is not None:
+        raise HTTPException(status_code=409, detail="That producer was merged into another.")
+    body = await _json_body(request)
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Expected a JSON object.")
+
+    name = body.get("name", "")
+    if (error := validate_name(name) if isinstance(name, str) else "Name is required.") is not None:
+        raise HTTPException(status_code=422, detail=error)
+    kind = body.get("kind", "")
+    if (error := validate_kind(kind)) is not None:
+        raise HTTPException(status_code=422, detail=error)
+
+    normalized = normalize_name(name)
+    duplicate = find_duplicate_producer(db, normalized)
+    if duplicate is not None and duplicate.id != producer.id:
+        raise HTTPException(
+            status_code=422,
+            detail="A producer with this name already exists.",
+        )
+
+    producer.name = name.strip()
+    producer.name_norm = normalized
+    producer.kind = kind
+    producer.location = _optional_text(body, "location")
+    producer.notes = _optional_text(body, "notes")
+    producer.updated_at = utcnow_iso()
+    db.commit()
+    return {"id": producer.id, "updated": True}
