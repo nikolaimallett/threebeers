@@ -297,15 +297,17 @@ user can edit a row.
 **Happy path:**
 
 1. Open the edit form: the same fields as creation, pre-filled with the row's values. A drink's
-   producer is shown, not changed.
+   producer is editable — the form carries it, pre-filled with the row's; moving it re-runs the
+   dedupe check against the target producer.
 2. Submit → the row is updated (`name_norm` recomputed, `updated_at` stamped) → back to the row's
    page. The edit propagates: the watermark moves and the changes delta carries it — and the
    drink's tags — to other devices (design.md §5).
 
 **Variants:**
 
-- **Error:** a rename colliding with another row → inline error, form preserved (the dedupe check
-  excludes the row being edited); validation error → form preserved.
+- **Error:** a rename — or a move onto a producer that already has a drink with this name —
+  colliding with another row → inline error, form preserved (the dedupe check excludes the row
+  being edited and runs against the target producer); validation error → form preserved.
 - **Merged:** editing a merged row is refused — it has been replaced, not edited.
 - **Offline:** the edit queues in the outbox and flushes when connected (design.md §6).
 
@@ -694,9 +696,3 @@ the note then.
   needs JS. Revisit the contract when doing it.
 - **Add buttons on the Drinks and Producers index pages.** The "add a drink" / "add a producer"
   links exist only in the empty state today; both pages should always offer creation.
-- **Changing a drink's producer.** The edit form shows the producer; it does not change it. When
-  it opens up: the form carries the producer, the update payload carries it, and the server re-runs
-  the dedupe check scoped to the target producer (one active drink per producer + name). Offline
-  needs no new machinery — the edit queues as its own op and the queue walks oldest-first, so a
-  create always lands before a move of it, and the changes delta reconciles the local copy after
-  the flush.

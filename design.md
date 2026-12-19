@@ -268,9 +268,11 @@ account.**
 - `GET /producers/new`, `GET /drinks/new` — creation form pages (M1).
 - `POST /drinks/new`, `POST /producers/new` — create drink / producer.
 - `GET /drinks/{id}/edit`, `GET /producers/{id}/edit` — edit form pages, pre-filled with the
-  row's values. The drink's producer is shown, not changed.
+  row's values. The drink's producer is editable — the form carries it, pre-filled with the
+  row's.
 - `POST /drinks/{id}/edit`, `POST /producers/{id}/edit` — apply the edit. A rename re-runs the
-  dedupe check excluding the row itself; a merged row is refused (`409`).
+  dedupe check excluding the row itself; moving a drink re-runs it scoped to the target producer
+  (one active drink per producer + name); a merged row is refused (`409`).
 - `POST /u/{username}/follow`, `POST /u/{username}/unfollow` — follow / unfollow (M4); follower and
   following lists are login-only.
 - `GET /import/untappd`, `POST /import/untappd` — Untappd import (M4): instructions + upload, then a
@@ -334,8 +336,9 @@ accepting it would settle the poster's record as sent while nothing of theirs is
   (`422`); the client surfaces the item as stuck rather than dropping it.
 - `POST /api/drinks/{id}`, `POST /api/producers/{id}` — apply an edit flushed from the outbox
   (design.md §6): the row is addressed by its id, and re-posting the same edit lands the same row.
-  A rename re-runs the dedupe check excluding that row; a merged row is refused (`409`); a missing
-  row is `404`.
+  A rename re-runs the dedupe check excluding that row; a drink edit may carry `producer_id`,
+  moving the row — the dedupe check then runs against the target producer; a merged row is
+  refused (`409`); a missing row is `404`.
 - `DELETE /api/checkins/{id}` — soft delete (sets tombstone), also queued in the outbox when offline;
   represented in batches as `{id, deleted: true}`. Owner-only; idempotent.
 - `GET /api/barcode/{code}` — M5: server-side proxy that queries the external source, caches, and

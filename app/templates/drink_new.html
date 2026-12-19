@@ -21,14 +21,12 @@
 
   <label class="field">
     <span>Producer</span>
-    {% if editing %}
-    <span>{{ producer_name }}</span>
-    {% else %}
     <input type="hidden" name="producer_id" id="producer-id" value="{{ producer_id }}">
     <input type="text" name="producer_name" id="producer-search" value="{{ producer_name }}"
            placeholder="Search the catalog" autocomplete="off">
     <div id="producer-pick-results"></div>
     {% if errors.producer %}<span class="error" id="producer-error" role="alert">{{ errors.producer }}</span>{% endif %}
+    {% if not editing %}
     <small>Can't find yours? <a href="/producers/new?return_to=/drinks/new">Create a new producer</a></small>
     {% endif %}
   </label>

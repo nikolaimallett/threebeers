@@ -483,7 +483,12 @@ def test_drink_rename_race_lands_the_collision(
     monkeypatch.setattr(catalog_router, "find_duplicate_drink", racing_check)
     response = signed_up_client.post(
         f"/drinks/{old.id}/edit",
-        data={"name": "Test Beer", "category": "beer", "csrf_token": extract_csrf(html)},
+        data={
+            "name": "Test Beer",
+            "producer_id": producer.id,
+            "category": "beer",
+            "csrf_token": extract_csrf(html),
+        },
     )
     assert response.status_code == 200
     assert "A drink with this name already exists for this producer." in response.text
@@ -1466,9 +1471,14 @@ def test_drink_edit_form_renders_prefilled(signed_up_client, drink):
     assert f'value="{drink.name}"' in response.text
     assert f'action="/drinks/{drink.id}/edit"' in response.text
     assert "Save changes" in response.text
-    # The producer is shown as context, not a picker: no id input, no search.
-    assert 'name="producer_id"' not in response.text
-    assert 'id="producer-search"' not in response.text
+    # The producer is editable: the same picker the creation form runs,
+    # pre-filled with the row's producer.
+    assert f'name="producer_id" id="producer-id" value="{drink.producer_id}"' in response.text
+    assert 'id="producer-search"' in response.text
+    assert 'value="Test Brewery"' in response.text
+    # The "create a new producer" hand-off is a creation-form convenience;
+    # the edit form does not offer it.
+    assert "/producers/new?return_to=" not in response.text
     assert drink.name in response.text and "Test Brewery" in response.text
 
 
@@ -1478,6 +1488,8 @@ def test_drink_edit_happy(signed_up_client, db, drink, extract_csrf):
         f"/drinks/{drink.id}/edit",
         data={
             "name": "  Renamed Beer!  ",
+            "producer_id": drink.producer_id,
+            "producer_name": "Test Brewery",
             "category": "cider",
             "style": "  Dry  ",
             "abv": "4.5",
@@ -1497,6 +1509,7 @@ def test_drink_edit_happy(signed_up_client, db, drink, extract_csrf):
     assert row.category == "cider"
     assert row.style == "Dry"
     assert row.abv == 4.5
+    assert row.producer_id == drink.producer_id  # untouched: no move
     assert row.updated_at is not None  # the edit is stamped
 
 
@@ -1508,7 +1521,12 @@ def test_drink_edit_rename_to_own_name_is_not_a_collision(
     html = signed_up_client.get(f"/drinks/{drink.id}/edit").text
     response = signed_up_client.post(
         f"/drinks/{drink.id}/edit",
-        data={"name": "test BEER!", "category": "beer", "csrf_token": extract_csrf(html)},
+        data={
+            "name": "test BEER!",
+            "producer_id": drink.producer_id,
+            "category": "beer",
+            "csrf_token": extract_csrf(html),
+        },
         follow_redirects=False,
     )
     assert response.status_code == 303
@@ -1534,7 +1552,12 @@ def test_drink_edit_rename_collision(signed_up_client, db, drink, extract_csrf):
     html = signed_up_client.get(f"/drinks/{drink.id}/edit").text
     response = signed_up_client.post(
         f"/drinks/{drink.id}/edit",
-        data={"name": "Test Lager", "category": "beer", "csrf_token": extract_csrf(html)},
+        data={
+            "name": "Test Lager",
+            "producer_id": drink.producer_id,
+            "category": "beer",
+            "csrf_token": extract_csrf(html),
+        },
     )
     assert response.status_code == 200
     assert "A drink with this name already exists for this producer." in response.text
@@ -1571,6 +1594,7 @@ def test_drink_edit_updates_tags(signed_up_client, db, drink, extract_csrf):
         f"/drinks/{drink.id}/edit",
         data={
             "name": "Test Beer",
+            "producer_id": drink.producer_id,
             "category": "beer",
             "tags": "Semisweet, hoppy",
             "csrf_token": extract_csrf(html),
@@ -1592,6 +1616,144 @@ def test_drink_edit_csrf_failure(signed_up_client, drink):
 
 def test_drink_edit_404(signed_up_client):
     assert signed_up_client.get("/drinks/no-such-id/edit").status_code == 404
+
+
+# --- changing a drink's producer ---------------------------------------------------
+
+
+def test_drink_edit_moves_to_another_producer(
+    signed_up_client, db, drink, extract_csrf, create_producer
+):
+    # The producer is editable: the move lands, and the dedupe check runs
+    # against the target producer (one active drink per producer + name).
+    second = create_producer(name="Second Brewery")
+    html = signed_up_client.get(f"/drinks/{drink.id}/edit").text
+    response = signed_up_client.post(
+        f"/drinks/{drink.id}/edit",
+        data={
+            "name": "Test Beer",
+            "producer_id": second.id,
+            "producer_name": "Second Brewery",
+            "category": "beer",
+            "csrf_token": extract_csrf(html),
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    db.expire_all()
+    assert db.get(Drink, drink.id).producer_id == second.id
+
+
+def test_drink_edit_move_collision(
+    signed_up_client, db, drink, extract_csrf, create_producer
+):
+    # Moving onto a producer that already has a drink with this name is a
+    # collision: the dedupe check runs against the target producer.
+    second = create_producer(name="Second Brewery")
+    db.add(
+        Drink(
+            id=new_id(),
+            name="Test Beer",
+            name_norm="test beer",
+            producer_id=second.id,
+            category="beer",
+            created_by="seed",
+            created_at=utcnow_iso(),
+        )
+    )
+    db.commit()
+    html = signed_up_client.get(f"/drinks/{drink.id}/edit").text
+    response = signed_up_client.post(
+        f"/drinks/{drink.id}/edit",
+        data={
+            "name": "Test Beer",
+            "producer_id": second.id,
+            "category": "beer",
+            "csrf_token": extract_csrf(html),
+        },
+    )
+    assert response.status_code == 200
+    assert "A drink with this name already exists for this producer." in response.text
+    db.expire_all()
+    assert db.get(Drink, drink.id).producer_id == drink.producer_id  # unchanged
+
+
+def test_drink_edit_move_resolves_a_typed_name(
+    signed_up_client, db, drink, extract_csrf, create_producer
+):
+    # The no-JS path: the typed producer name resolves (producer names are
+    # deduped, so it matches at most one producer).
+    second = create_producer(name="Second Brewery")
+    html = signed_up_client.get(f"/drinks/{drink.id}/edit").text
+    response = signed_up_client.post(
+        f"/drinks/{drink.id}/edit",
+        data={
+            "name": "Test Beer",
+            "producer_name": "Second Brewery",
+            "category": "beer",
+            "csrf_token": extract_csrf(html),
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    db.expire_all()
+    assert db.get(Drink, drink.id).producer_id == second.id
+
+
+def test_drink_edit_move_unknown_producer_name(signed_up_client, db, drink, extract_csrf):
+    # A typed producer name that matches nothing is an error, not a silent
+    # fallback to the row's current producer.
+    html = signed_up_client.get(f"/drinks/{drink.id}/edit").text
+    response = signed_up_client.post(
+        f"/drinks/{drink.id}/edit",
+        data={
+            "name": "Test Beer",
+            "producer_name": "No Such Brewery",
+            "category": "beer",
+            "csrf_token": extract_csrf(html),
+        },
+    )
+    assert response.status_code == 200
+    assert "No producer matches that name." in response.text
+    db.expire_all()
+    assert db.get(Drink, drink.id).producer_id == drink.producer_id  # unchanged
+
+
+def test_drink_edit_move_missing_producer_id(signed_up_client, db, drink, extract_csrf):
+    # A producer id that does not resolve is an error, not a silent fallback.
+    html = signed_up_client.get(f"/drinks/{drink.id}/edit").text
+    response = signed_up_client.post(
+        f"/drinks/{drink.id}/edit",
+        data={
+            "name": "Test Beer",
+            "producer_id": new_id(),
+            "category": "beer",
+            "csrf_token": extract_csrf(html),
+        },
+    )
+    assert response.status_code == 200
+    assert "That producer doesn&#39;t exist." in response.text
+    db.expire_all()
+    assert db.get(Drink, drink.id).producer_id == drink.producer_id  # unchanged
+
+
+def test_drink_edit_move_requires_a_producer(signed_up_client, db, drink, extract_csrf):
+    # An empty producer field is an error, the same the creation form answers.
+    html = signed_up_client.get(f"/drinks/{drink.id}/edit").text
+    response = signed_up_client.post(
+        f"/drinks/{drink.id}/edit",
+        data={
+            "name": "Test Beer",
+            "producer_id": "",
+            "producer_name": "",
+            "category": "beer",
+            "csrf_token": extract_csrf(html),
+        },
+    )
+    assert response.status_code == 200
+    assert "Producer is required." in response.text
+    db.expire_all()
+    assert db.get(Drink, drink.id).producer_id == drink.producer_id  # unchanged
 
 
 def test_drink_detail_offers_edit_when_logged_in(signed_up_client, drink):

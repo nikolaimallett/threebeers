@@ -298,8 +298,9 @@
 
   // Queue a drink edit made while offline. The row already exists — its id
   // rides in the form's action — so this is a separate op that flushes after
-  // any create that precedes it (design.md §6). The local catalog is left to
-  // the changes delta that follows the flush.
+  // any create that precedes it (design.md §6). The producer rides the edit
+  // too: the form carries it, so a move flushes with the row. The local
+  // catalog is left to the changes delta that follows the flush.
   async function queueDrinkUpdate(form, drinkId) {
     var abv = form.querySelector('input[name="abv"]').value.trim();
     var vintage = form.querySelector('input[name="vintage"]').value.trim();
@@ -308,6 +309,7 @@
       op: "drink_update",
       payload: {
         drink_id: drinkId,
+        producer_id: form.querySelector('input[name="producer_id"]').value || null,
         name: form.querySelector('input[name="name"]').value,
         category: form.querySelector('select[name="category"]').value,
         tags: tagNames(form.querySelector('input[name="tags"]').value),

@@ -98,6 +98,44 @@
     slot.textContent = message;
   }
 
+  // The producer field's offline stand-in for the server's producer_name
+  // resolution (flows.md: create drink / edit drink): a picked producer
+  // already rides the hidden field; a typed-but-unpicked name resolves
+  // against the local catalog. On success it sets the hidden field and calls
+  // onResolved; on failure it says so in the form — the queue never holds a
+  // drink whose producer is unresolved.
+  function resolveProducerField(form, onResolved) {
+    var producerId = form.querySelector("#producer-id").value;
+    if (producerId) {
+      onResolved(producerId);
+      return;
+    }
+    var name = form.querySelector("#producer-search").value.trim();
+    if (!name) {
+      showProducerError(form, "Producer is required.");
+      return;
+    }
+    if (!window.catalog || !window.catalog.isReady()) {
+      showProducerError(form, "The offline catalog is not available.");
+      return;
+    }
+    window.catalog
+      .searchProducers(name)
+      .then(function (rows) {
+        if (rows.length === 1 && rows[0].id) {
+          form.querySelector("#producer-id").value = rows[0].id;
+          onResolved(rows[0].id);
+        } else if (rows.length > 1) {
+          showProducerError(form, "Multiple producers match that name.");
+        } else {
+          showProducerError(form, "No producer matches that name.");
+        }
+      })
+      .catch(function () {
+        showProducerError(form, "The offline catalog is not available.");
+      });
+  }
+
   // Queue the check-in and leave for the timeline. A queue that cannot be
   // written says so in the form: posting as usual would only fail at the
   // network, offline.
@@ -190,9 +228,8 @@
 
   // The drink creation form queues offline like the others, with one step
   // more: its producer field is a search, so a typed-but-unpicked name is
-  // resolved against the local catalog first — the offline stand-in for the
-  // server's producer_name resolution. The queue never holds a drink whose
-  // producer is unresolved.
+  // resolved against the local catalog first (resolveProducerField). The
+  // queue never holds a drink whose producer is unresolved.
   function queueDrinkAndRedirect(form) {
     sync.queueDrink(form)
       .then(function (id) {
@@ -213,35 +250,9 @@
         return;
       }
       event.preventDefault();
-      var producerId = form.querySelector("#producer-id").value;
-      if (producerId) {
+      resolveProducerField(form, function () {
         queueDrinkAndRedirect(form);
-        return;
-      }
-      var name = form.querySelector("#producer-search").value.trim();
-      if (!name) {
-        showProducerError(form, "Producer is required.");
-        return;
-      }
-      if (!window.catalog || !window.catalog.isReady()) {
-        showProducerError(form, "The offline catalog is not available.");
-        return;
-      }
-      window.catalog
-        .searchProducers(name)
-        .then(function (rows) {
-          if (rows.length === 1 && rows[0].id) {
-            form.querySelector("#producer-id").value = rows[0].id;
-            queueDrinkAndRedirect(form);
-          } else if (rows.length > 1) {
-            showProducerError(form, "Multiple producers match that name.");
-          } else {
-            showProducerError(form, "No producer matches that name.");
-          }
-        })
-        .catch(function () {
-          showProducerError(form, "The offline catalog is not available.");
-        });
+      });
     });
   }
 
@@ -264,8 +275,11 @@
 
   // The edit form queues offline like the others. Its action names the row it
   // edits (/drinks/{id}/edit or /producers/{id}/edit), so the id is read from
-  // the action rather than a field. Offline, the queued edit syncs when
-  // connected; the browser leaves for the timeline either way.
+  // the action rather than a field. A drink edit carries its producer: a
+  // typed-but-unpicked name resolves against the local catalog first
+  // (resolveProducerField), so the queue never holds a move it cannot name.
+  // Offline, the queued edit syncs when connected; the browser leaves for the
+  // timeline either way.
   function wireEditForm() {
     var form = document.querySelector('form[action$="/edit"]');
     if (!form) {
@@ -282,8 +296,19 @@
         return;
       }
       event.preventDefault();
-      var queue = isDrink ? sync.queueDrinkUpdate : sync.queueProducerUpdate;
-      queue(form, rowId)
+      if (isDrink) {
+        resolveProducerField(form, function () {
+          sync.queueDrinkUpdate(form, rowId)
+            .then(function () {
+              window.location = "/";
+            })
+            .catch(function () {
+              form.submit();
+            });
+        });
+        return;
+      }
+      sync.queueProducerUpdate(form, rowId)
         .then(function () {
           window.location = "/";
         })

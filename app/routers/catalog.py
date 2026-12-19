@@ -655,8 +655,8 @@ def drink_create(
 @router.get("/drinks/{drink_id}/edit")
 def drink_edit_form(request: Request, drink_id: str, db: Session = Depends(get_db)):
     """The drink edit form, pre-filled with the row's values (flows.md: edit
-    drink). The producer is fixed — it is shown, not changed. A merged row is
-    refused — it has been replaced, not edited."""
+    drink). The producer is editable — the form carries it, pre-filled with
+    the row's. A merged row is refused — it has been replaced, not edited."""
     if not is_valid_id(drink_id):
         raise HTTPException(status_code=404)
     user = get_current_user(request, db)
@@ -690,6 +690,8 @@ def drink_edit(
     drink_id: str,
     db: Session = Depends(get_db),
     name: str = Form(""),
+    producer_id: str = Form(""),
+    producer_name: str = Form(""),
     category: str = Form(""),
     style: str = Form(""),
     abv: str = Form(""),
@@ -711,14 +713,29 @@ def drink_edit(
     if drink.merged_into is not None:
         raise HTTPException(status_code=409, detail="This drink was merged into another.")
 
-    producer = db.get(Producer, drink.producer_id)
-    producer_name = producer.name if producer is not None else ""
-
     errors: dict[str, str] = {}
     if (error := validate_name(name)) is not None:
         errors["name"] = error
     if (error := validate_category(category)) is not None:
         errors["category"] = error
+
+    # The producer is editable: the picker (or a pre-filled link) names it by
+    # id; the no-JS fallback resolves the typed name. A stale or merged id is
+    # an error, not a silent fallback — the same resolution the creation form
+    # runs (flows.md: edit drink).
+    producer = None
+    if producer_id:
+        candidate = db.get(Producer, producer_id)
+        if candidate is not None and candidate.merged_into is None:
+            producer = candidate
+        else:
+            errors["producer"] = "That producer doesn't exist."
+    elif producer_name.strip():
+        producer = find_live_producer_by_name(db, normalize_name(producer_name))
+        if producer is None:
+            errors["producer"] = "No producer matches that name."
+    else:
+        errors["producer"] = "Producer is required."
 
     abv_value: float | None = None
     if abv.strip():
@@ -742,7 +759,7 @@ def drink_edit(
 
     preserved = {
         "name": name,
-        "producer_id": drink.producer_id,
+        "producer_id": producer_id,
         "producer_name": producer_name,
         "category": category,
         "style": style,
@@ -755,11 +772,12 @@ def drink_edit(
         return _render_drink_form(request, user, editing=drink, errors=errors, **preserved)
 
     normalized = normalize_name(name)
-    duplicate = find_duplicate_drink(db, drink.producer_id, normalized)
+    # The dedupe intent, scoped to the target producer: one active drink per
+    # (producer, name_norm). Moving the drink re-runs it against the producer
+    # it is moving to (the centralized routine, design.md §4).
+    duplicate = find_duplicate_drink(db, producer.id, normalized)
     if duplicate is not None and duplicate.id != drink.id:
-        # The dedupe intent on a rename: one active drink per (producer,
-        # name_norm). A different id is a genuine collision; this row itself is
-        # not (the centralized routine, design.md §4).
+        # A different id is a genuine collision; this row itself is not.
         errors["name"] = "A drink with this name already exists for this producer."
         return _render_drink_form(request, user, editing=drink, errors=errors, **preserved)
 
@@ -769,6 +787,7 @@ def drink_edit(
     tag_rows = resolve_tags(db, clean_tag_names(tags.split(",")), user.id)
 
     try:
+        drink.producer_id = producer.id
         drink.name = name.strip()
         drink.name_norm = normalized
         drink.category = category
@@ -780,13 +799,13 @@ def drink_edit(
         drink.updated_at = utcnow_iso()
         db.commit()
     except IntegrityError:
-        # The rename raced a concurrent create of the same (producer, name):
-        # the index refused it (design.md §4). Roll back — the row keeps its
-        # old name — and answer the same collision the check would have
-        # caught. (The whole edit is inside the try: the tags assignment
-        # flushes too, so the collision can surface before the commit.)
+        # The edit raced a concurrent create of the same (producer, name): the
+        # index refused it (design.md §4). Roll back — the row keeps its old
+        # values — and answer the same collision the check would have caught.
+        # (The whole edit is inside the try: the tags assignment flushes too,
+        # so the collision can surface before the commit.)
         db.rollback()
-        duplicate = find_duplicate_drink(db, drink.producer_id, normalized)
+        duplicate = find_duplicate_drink(db, producer.id, normalized)
         if duplicate is None or duplicate.id == drink.id:
             raise  # not a name collision — the generic handler logs it
         errors["name"] = "A drink with this name already exists for this producer."

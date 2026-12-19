@@ -1269,6 +1269,96 @@ def test_drink_update_rejects_an_infinite_vintage(authed, drink):
     assert response.status_code == 422
 
 
+def test_drink_update_moves_producer(authed, drink, db):
+    # The payload carries the producer: the move lands, and the dedupe check
+    # runs against the target producer (one active drink per producer + name).
+    client, token = authed
+    second = Producer(
+        id=new_id(),
+        name="Second Brewery",
+        name_norm="second brewery",
+        kind="brewery",
+        created_by="seed",
+        created_at=utcnow_iso(),
+    )
+    db.add(second)
+    db.commit()
+    response = client.post(
+        f"/api/drinks/{drink.id}",
+        json={"name": "Test Beer", "category": "beer", "producer_id": second.id},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 200
+    db.expire_all()
+    assert db.get(Drink, drink.id).producer_id == second.id
+
+
+def test_drink_update_move_collision(authed, drink, db):
+    # Moving onto a producer that already has a drink with this name is a
+    # collision: the dedupe check runs against the target producer.
+    client, token = authed
+    original_producer = drink.producer_id
+    second = Producer(
+        id=new_id(),
+        name="Second Brewery",
+        name_norm="second brewery",
+        kind="brewery",
+        created_by="seed",
+        created_at=utcnow_iso(),
+    )
+    clash = Drink(
+        id=new_id(),
+        name="Test Beer",
+        name_norm="test beer",
+        producer_id=second.id,
+        category="beer",
+        created_by="seed",
+        created_at=utcnow_iso(),
+    )
+    db.add_all([second, clash])
+    db.commit()
+    response = client.post(
+        f"/api/drinks/{drink.id}",
+        json={"name": "Test Beer", "category": "beer", "producer_id": second.id},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        "A drink with this name already exists for this producer."
+    )
+    db.expire_all()
+    assert db.get(Drink, drink.id).producer_id == original_producer  # unchanged
+
+
+def test_drink_update_move_rejects_an_unknown_producer(authed, drink):
+    # A producer id that does not resolve is refused, not silently ignored.
+    client, token = authed
+    response = client.post(
+        f"/api/drinks/{drink.id}",
+        json={"name": "Test Beer", "category": "beer", "producer_id": new_id()},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"] == "That producer doesn't exist."
+
+
+def test_drink_update_without_a_producer_leaves_it(authed, drink, db):
+    # A payload with no producer_id leaves the row where it is: the producer
+    # is optional, and re-posting an older edit still lands.
+    client, token = authed
+    original_producer = drink.producer_id
+    response = client.post(
+        f"/api/drinks/{drink.id}",
+        json={"name": "Renamed Beer", "category": "beer"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 200
+    db.expire_all()
+    row = db.get(Drink, drink.id)
+    assert row.name == "Renamed Beer"
+    assert row.producer_id == original_producer  # unchanged
+
+
 def test_producer_update_requires_login(client, producer):
     assert client.post(f"/api/producers/{producer.id}", json={}).status_code == 401
 

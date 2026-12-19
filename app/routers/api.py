@@ -596,6 +596,19 @@ async def update_drink(request: Request, drink_id: str, db: Session = Depends(ge
     if (error := validate_category(category)) is not None:
         raise HTTPException(status_code=422, detail=error)
 
+    # The producer is editable: the payload carries the target by id. A
+    # missing producer_id leaves the row where it is; a present one that does
+    # not resolve is refused (the resolution the form runs).
+    target_producer_id = drink.producer_id
+    raw_producer = body.get("producer_id")
+    if raw_producer:
+        if not isinstance(raw_producer, str):
+            raise HTTPException(status_code=422, detail="Producer is required.")
+        target = db.get(Producer, raw_producer)
+        if target is None or target.merged_into is not None:
+            raise HTTPException(status_code=422, detail="That producer doesn't exist.")
+        target_producer_id = target.id
+
     raw_tags = body.get("tags") or []
     if not isinstance(raw_tags, list) or not all(isinstance(tag, str) for tag in raw_tags):
         raise HTTPException(status_code=422, detail="Tags must be a list of names.")
@@ -623,7 +636,9 @@ async def update_drink(request: Request, drink_id: str, db: Session = Depends(ge
             raise HTTPException(status_code=422, detail=error)
 
     normalized = normalize_name(name)
-    duplicate = find_duplicate_drink(db, drink.producer_id, normalized)
+    # The dedupe intent, scoped to the target producer: moving the drink
+    # re-runs it against the producer it is moving to (design.md §4).
+    duplicate = find_duplicate_drink(db, target_producer_id, normalized)
     if duplicate is not None and duplicate.id != drink.id:
         raise HTTPException(
             status_code=422,
@@ -636,6 +651,7 @@ async def update_drink(request: Request, drink_id: str, db: Session = Depends(ge
     tag_rows = resolve_tags(db, clean_tag_names(raw_tags), user.id)
 
     try:
+        drink.producer_id = target_producer_id
         drink.name = name.strip()
         drink.name_norm = normalized
         drink.category = category
@@ -647,13 +663,13 @@ async def update_drink(request: Request, drink_id: str, db: Session = Depends(ge
         drink.updated_at = utcnow_iso()
         db.commit()
     except IntegrityError:
-        # The rename raced a concurrent create of the same (producer, name):
-        # the index refused it (design.md §4). Answer the same refusal the
-        # check would have produced. (The whole edit is inside the try: the
-        # tags assignment flushes too, so the collision can surface before
-        # the commit.)
+        # The edit raced a concurrent create of the same (producer, name): the
+        # index refused it (design.md §4). Answer the same refusal the check
+        # would have produced. (The whole edit is inside the try: the tags
+        # assignment flushes too, so the collision can surface before the
+        # commit.)
         db.rollback()
-        duplicate = find_duplicate_drink(db, drink.producer_id, normalized)
+        duplicate = find_duplicate_drink(db, target_producer_id, normalized)
         if duplicate is None or duplicate.id == drink.id:
             raise  # not a name collision — the generic handler logs it
         raise HTTPException(
