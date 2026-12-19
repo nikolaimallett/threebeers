@@ -317,8 +317,10 @@ def _ingest_checkin(db: Session, user, item: Any) -> tuple[str | None, str | Non
             user_id=user.id,
             drink_id=drink.id,
             rating=rating_value,
-            note=note.strip() if isinstance(note, str) else None,
-            venue=venue.strip() if isinstance(venue, str) else None,
+            # A blank optional field stores NULL, the way the HTML forms store
+            # it — not an empty string the two paths would disagree on.
+            note=(note.strip() or None) if isinstance(note, str) else None,
+            venue=(venue.strip() or None) if isinstance(venue, str) else None,
             created_at=created_at,
             logged_at=utcnow_iso(),
             deleted=0,

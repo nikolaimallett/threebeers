@@ -403,6 +403,18 @@ def test_checkins_treats_a_naive_created_at_as_utc(authed, drink, db):
     assert row.created_at == "2020-06-01T12:00:00.000000+00:00"
 
 
+def test_checkins_store_a_blank_note_and_venue_as_null(authed, drink, db):
+    # The HTML forms store a blank optional field as NULL; the API used to
+    # store an empty string, so the same input landed as two different values
+    # depending on the path (design.md §5).
+    client, token = authed
+    checkin_id = _create_checkin(client, token, drink, note="", venue="   ")
+    db.rollback()
+    row = db.get(Checkin, checkin_id)
+    assert row.note is None
+    assert row.venue is None
+
+
 def test_checkins_rejects_a_malformed_envelope(authed):
     client, token = authed
     assert (
