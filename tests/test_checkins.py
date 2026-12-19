@@ -76,6 +76,19 @@ def test_checkin_form_renders(signed_up_client):
     assert '<script src="/static/js/venue_picker.js" defer></script>' in response.text
 
 
+def test_checkin_form_rating_slider(signed_up_client):
+    # The rating slider is an enhancement: it ships hidden — the number field
+    # is the field that posts and is the whole story with JS disabled — and a
+    # script reveals and syncs it.
+    response = signed_up_client.get("/checkins/new")
+    assert response.status_code == 200
+    assert 'id="rating-input"' in response.text
+    assert 'id="rating-slider"' in response.text
+    assert 'type="range"' in response.text
+    assert 'aria-label="Rating" hidden>' in response.text  # ships hidden
+    assert '<script src="/static/js/rating_slider.js" defer></script>' in response.text
+
+
 def test_checkin_form_prefills_drink(signed_up_client, drink):
     response = signed_up_client.get(f"/checkins/new?drink_id={drink.id}")
     assert response.status_code == 200

@@ -208,7 +208,9 @@ a drink page · the first-run CTA.
    - **Drink** (required) — searchable combobox with JS; a plain text input with JS disabled.
    - **Rating** (optional) — plain number field, `step=0.5`, empty = no rating. Range 0–5 in 0.5
      steps; **0 is the valid floor** (0 = "didn't like it"). Stored doubled as an integer 0–10
-     (`design.md` §4). Shown as a **number** (e.g. "3.5") — no star widget, works with JS disabled.
+     (`design.md` §4). Shown as a **number** (e.g. "3.5") — no star widget. With JS a **slider**
+     appears beside the field and fills it; the field stays the one that posts, and with JS
+     disabled the slider is absent and the field is the whole story.
    - **Note** (optional) — free text.
    - **Venue** (optional) — free text with a typeahead: the venues logged
      before are suggested as it is typed (the person's own only, most recent
@@ -236,10 +238,6 @@ a drink page · the first-run CTA.
 - **Offline:** outbox + "queued" banner; flushes on reconnect (`design.md` §6).
 
 **Exit:** timeline showing the new check-in (or a "queued" indicator).
-
-**Notes:**
-- The rating is planned to become a slider (especially on mobile) — a deferred decision that
-  revisits the "shown as a number" line above. See [Deferred decisions](#deferred-decisions).
 
 ### Create drink (M1)
 
@@ -682,15 +680,3 @@ decided:*
   one routine now** so a barcode criterion is a one-place change later.
 
 This sketch will be fleshed into full flows before M5 is built.
-
----
-
-## Deferred decisions
-
-Product notes kept for later. Each lands in the flow it belongs to when its turn comes; remove
-the note then.
-
-- **Check-in rating as a slider** (especially on mobile). The form currently shows the rating as
-  a number and works with JS disabled ([Check-in](#check-in-m1); `design.md` §4). A slider
-  collides with that line: a native range input posts without JS, but showing the live value
-  needs JS. Revisit the contract when doing it.

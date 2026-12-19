@@ -258,8 +258,9 @@ account.**
 - `GET /settings` — account settings (M1): edit display name, change password
   (`POST /settings/profile`, `POST /settings/password`).
 - `GET /checkins/new` — check-in form (M1): drink picker with JS, plain text
-  input without; `POST /checkins/new` submits it (HTML; works with JS
-  disabled). The PWA's offline batch path is `POST /api/checkins`.
+  input without; the rating is a number field, with a slider that fills it
+  appearing beside it when JS is on; `POST /checkins/new` submits it (HTML;
+  works with JS disabled). The PWA's offline batch path is `POST /api/checkins`.
 - `GET /checkins/venues?q=` — venue suggestions for the check-in form: the
   requester's own past venues containing the query, most recently used first,
   as JSON (capped at 20). Check-ins are self-only, so the list never carries
