@@ -3,6 +3,7 @@ and its deltas, the idempotent write endpoints, and their guards (session
 auth, CSRF, ownership)."""
 
 import sqlite3
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,7 +13,7 @@ from app.models import Checkin, Drink, Producer, Tag
 from app.routers import api as api_router
 from app.routers.api import SNAPSHOT_FILENAME
 from app.snapshot import SCHEMA_VERSION
-from app.util import new_id, utcnow_iso
+from app.util import new_id, to_iso, utcnow_iso
 
 # --- helpers ----------------------------------------------------------------------
 
@@ -126,6 +127,9 @@ def test_snapshot_rebuilds_when_the_catalog_moves(authed, producer):
     client, token = authed
     etag_before = client.get("/api/snapshot").headers["etag"]
 
+    # No created_at override: the drink's default (now) postdates the producer
+    # fixture's timestamp, so the watermark moves — a future timestamp would
+    # be refused by the bound (design.md §5), not stored.
     client.post(
         "/api/drinks",
         json={
@@ -133,7 +137,6 @@ def test_snapshot_rebuilds_when_the_catalog_moves(authed, producer):
             "name": "Fresh Beer",
             "producer_id": producer.id,
             "category": "beer",
-            "created_at": "2999-01-01T00:00:00.000000+00:00",
         },
         headers={"X-CSRF-Token": token},
     )
@@ -429,6 +432,33 @@ def test_checkins_store_a_blank_note_and_venue_as_null(authed, drink, db):
     row = db.get(Checkin, checkin_id)
     assert row.note is None
     assert row.venue is None
+
+
+def test_checkins_reject_a_future_created_at(authed, drink):
+    # created_at is the device's clock at logging time — always in the past.
+    # A wrong-year clock must not pin a check-in at the top of the timeline
+    # forever (design.md §5).
+    client, token = authed
+    future = (datetime.now(UTC) + timedelta(minutes=6)).isoformat()
+    body = client.post(
+        "/api/checkins",
+        json={"checkins": [{"id": new_id(), "drink_id": drink.id, "created_at": future}]},
+        headers={"X-CSRF-Token": token},
+    ).json()
+    assert body["accepted"] == []
+    assert len(body["rejected"]) == 1
+    assert body["rejected"][0]["error"]
+
+
+def test_checkins_keep_a_timestamp_within_the_skew_tolerance(authed, drink, db):
+    # A device a few minutes fast keeps working: the bound sits above any
+    # realistic clock skew, not at "now" exactly.
+    client, token = authed
+    near = (datetime.now(UTC) + timedelta(minutes=4)).isoformat()
+    checkin_id = _create_checkin(client, token, drink, created_at=near)
+    db.rollback()
+    row = db.get(Checkin, checkin_id)
+    assert row.created_at == to_iso(datetime.fromisoformat(near))
 
 
 def test_checkins_rejects_a_malformed_envelope(authed):
@@ -755,6 +785,25 @@ def test_drinks_reject_a_traversal_id(authed, producer):
     assert response.status_code == 422
 
 
+def test_drinks_reject_a_future_created_at(authed, producer):
+    # The same future bound as check-ins: an offline drink's created_at is the
+    # device's clock at creation, and a wrong-year clock is refused (422).
+    client, token = authed
+    future = (datetime.now(UTC) + timedelta(minutes=6)).isoformat()
+    response = client.post(
+        "/api/drinks",
+        json={
+            "id": new_id(),
+            "name": "X",
+            "producer_id": producer.id,
+            "category": "beer",
+            "created_at": future,
+        },
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 422
+
+
 # --- producers --------------------------------------------------------------------
 
 
@@ -978,6 +1027,19 @@ def test_producers_reject_a_traversal_id(authed):
     response = client.post(
         "/api/producers",
         json={"id": "../../evil", "name": "X", "kind": "brewery"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 422
+
+
+def test_producers_reject_a_future_created_at(authed):
+    # The same future bound as check-ins: a wrong-year device clock is
+    # refused rather than stored (design.md §5).
+    client, token = authed
+    future = (datetime.now(UTC) + timedelta(minutes=6)).isoformat()
+    response = client.post(
+        "/api/producers",
+        json={"id": new_id(), "name": "X", "kind": "brewery", "created_at": future},
         headers={"X-CSRF-Token": token},
     )
     assert response.status_code == 422

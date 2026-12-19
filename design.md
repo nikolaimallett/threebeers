@@ -310,11 +310,14 @@ accepting it would settle the poster's record as sent while nothing of theirs is
 - `POST /api/checkins` — accepts a batch:
   `{ "checkins": [ {id, drink_id, rating, note, venue, created_at} ] }`. `rating` is
   a 0–5 float in 0.5 increments; the server stores it doubled as an integer half-step. `created_at`
-  is optional (defaults to now). Response:
+  is optional (defaults to now); a timestamp more than five minutes in the future is refused — it
+  is the device's clock at logging time, and a wrong-year clock must not stick rows at the top of
+  the timeline. Response:
   `{ "accepted": [ids], "rejected": [ {id, error} ] }` — each item is validated on its own, so a bad
   item never blocks a good one.
 - `POST /api/drinks`, `POST /api/producers` — same idempotent contract as check-ins (client-generated
-  ids), used when offline-created rows flush. A drink body may carry `tags`: a list of names,
+  ids), and the same optional `created_at` with its future bound; used when offline-created rows
+  flush. A drink body may carry `tags`: a list of names,
   resolved to tag rows on create — a name that matches nothing becomes a new tag, deduped
   case-insensitively. A name that duplicates an existing row under a different id is refused
   (`422`); the client surfaces the item as stuck rather than dropping it.

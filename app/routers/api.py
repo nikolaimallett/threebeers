@@ -12,7 +12,7 @@ accepted no-op, so a flush that retries after a dropped connection never
 duplicates (design.md §5).
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -56,6 +56,12 @@ router = APIRouter(prefix="/api")
 # (design.md §7: /data holds threebeers.db and snapshot/).
 SNAPSHOT_FILENAME = "catalog.db"
 SNAPSHOT_MEDIA_TYPE = "application/x-sqlite3"
+
+# A client-supplied created_at is the device's clock at the moment the row was
+# made — always in the past. The tolerance keeps a device a few minutes fast
+# from sticking its outbox; a wrong-year clock is refused, because a future
+# check-in would pin the top of the timeline forever.
+FUTURE_TOLERANCE = timedelta(minutes=5)
 
 
 # --- guards ----------------------------------------------------------------------
@@ -132,7 +138,10 @@ def _normalize_timestamp(raw: Any) -> tuple[str | None, str | None]:
     """A client-supplied timestamp, normalized to the fixed-width UTC ISO
     form the rest of the app stores (design.md §4), or an error message.
     Returns (None, None) when the field is absent so the caller can default
-    it — an offline client may omit it and mean "now"."""
+    it — an offline client may omit it and mean "now". A timestamp more than
+    FUTURE_TOLERANCE ahead of the server's clock is refused: the field is the
+    device's clock at logging time, and a wrong-year clock must not stick
+    rows at the top of the timeline."""
     if raw is None:
         return None, None
     if not isinstance(raw, str):
@@ -141,7 +150,10 @@ def _normalize_timestamp(raw: Any) -> tuple[str | None, str | None]:
         moment = datetime.fromisoformat(raw)
     except ValueError:
         return None, "Timestamp is not valid ISO 8601."
-    return to_iso(_as_utc(moment)), None
+    moment = _as_utc(moment)
+    if moment > datetime.now(UTC) + FUTURE_TOLERANCE:
+        return None, "Timestamp is in the future."
+    return to_iso(moment), None
 
 
 # --- snapshot --------------------------------------------------------------------
