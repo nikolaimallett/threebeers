@@ -193,8 +193,10 @@ def get_snapshot(request: Request, db: Session = Depends(get_db)):
 def get_changes(request: Request, since: str = "", db: Session = Depends(get_db)):
     """The catalog delta since ``since`` (design.md §5): rows created or edited
     after the watermark, as ``op: "upsert"`` entries — an edit stamps
-    ``updated_at``, so it rides the delta too. Merged/tombstoned ops arrive
-    with the M4 merge tool; upserts are the only op reachable today."""
+    ``updated_at``, so it rides the delta too. Only live rows ride: merged and
+    hidden rows stay out, the same rule the snapshot carries — a delta must not
+    resurrect a row the server has replaced. Merged/tombstoned ops arrive with
+    the M4 merge tool; upserts are the only op reachable today."""
     _require_user(request, db)
     if not since:
         raise HTTPException(status_code=400, detail="since is required.")
@@ -206,7 +208,9 @@ def get_changes(request: Request, since: str = "", db: Session = Depends(get_db)
     drink_rows = db.execute(
         text(
             "SELECT id, name, producer_id, category, style, abv, vintage"
-            " FROM drinks WHERE created_at > :since OR updated_at > :since"
+            " FROM drinks"
+            " WHERE (created_at > :since OR updated_at > :since)"
+            " AND active = 1 AND merged_into IS NULL"
             " ORDER BY created_at, id"
         ),
         {"since": since},
@@ -214,7 +218,8 @@ def get_changes(request: Request, since: str = "", db: Session = Depends(get_db)
     producer_rows = db.execute(
         text(
             "SELECT id, name, kind, location FROM producers"
-            " WHERE created_at > :since OR updated_at > :since"
+            " WHERE (created_at > :since OR updated_at > :since)"
+            " AND merged_into IS NULL"
             " ORDER BY created_at, id"
         ),
         {"since": since},

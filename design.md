@@ -305,8 +305,10 @@ accepting it would settle the poster's record as sent while nothing of theirs is
   `{ "watermark": ..., "drinks": [...], "producers": [...] }`, each entry carrying an
   `op: "upsert"`. An edit stamps `updated_at`, so it rides the delta too; drink entries carry
   `tags` (a list of `{id, name}`) so a tag edit propagates as well. The client applies these to
-  its local SQLite copy (upserts by id). The `merged`/`tombstone` ops arrive with the M4 merge
-  tool; only `upsert` is reachable today. `since` is required — missing or not ISO 8601 is `400`.
+  its local SQLite copy (upserts by id). Only live rows ride the delta — merged and hidden rows
+  stay out, the same rule the snapshot carries, so a delta never resurrects a replaced row. The
+  `merged`/`tombstone` ops arrive with the M4 merge tool; only `upsert` is reachable today.
+  `since` is required — missing or not ISO 8601 is `400`.
 - `POST /api/checkins` — accepts a batch:
   `{ "checkins": [ {id, drink_id, rating, note, venue, created_at} ] }`. `rating` is
   a 0–5 float in 0.5 increments; the server stores it doubled as an integer half-step. `created_at`

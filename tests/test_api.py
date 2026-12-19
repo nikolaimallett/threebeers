@@ -287,6 +287,57 @@ def test_changes_includes_an_edited_row(authed, producer, db):
     assert any(entry["name"] == "Old Beer" for entry in body["drinks"])
 
 
+def test_changes_keep_merged_and_hidden_rows_out(authed, producer, drink, db):
+    # The delta carries live rows only — the same rule the snapshot carries.
+    # A merged or hidden row that postdates the watermark must not resurrect
+    # in the client's local catalog (design.md §5).
+    client, _ = authed
+    hidden = Drink(
+        id=new_id(),
+        name="Hidden Beer",
+        name_norm="hidden beer",
+        producer_id=producer.id,
+        category="beer",
+        created_by="seed",
+        created_at=utcnow_iso(),
+        active=0,
+    )
+    merged = Drink(
+        id=new_id(),
+        name="Merged Beer",
+        name_norm="merged beer",
+        producer_id=producer.id,
+        category="beer",
+        created_by="seed",
+        created_at=utcnow_iso(),
+        merged_into=drink.id,
+        active=0,
+    )
+    merged_producer = Producer(
+        id=new_id(),
+        name="Merged Brewery",
+        name_norm="merged brewery",
+        kind="brewery",
+        created_by="seed",
+        created_at=utcnow_iso(),
+        merged_into=producer.id,
+    )
+    db.add_all([hidden, merged, merged_producer])
+    db.commit()
+
+    body = client.get(
+        "/api/changes", params={"since": "2000-01-01T00:00:00.000000+00:00"}
+    ).json()
+    drink_ids = {entry["id"] for entry in body["drinks"]}
+    producer_ids = {entry["id"] for entry in body["producers"]}
+    assert hidden.id not in drink_ids
+    assert merged.id not in drink_ids
+    assert merged_producer.id not in producer_ids
+    # Live rows still ride the delta.
+    assert drink.id in drink_ids
+    assert producer.id in producer_ids
+
+
 # --- check-in batch ---------------------------------------------------------------
 
 
