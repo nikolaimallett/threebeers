@@ -115,6 +115,19 @@ def _optional_text(body: dict, key: str) -> str | None:
     return value.strip() or None
 
 
+def _is_json_number(value: Any) -> bool:
+    """True for a JSON number — an int or a float, never a bool (JSON's
+    true/false is not a number) and never a string."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_json_whole_number(value: Any) -> bool:
+    """True for a JSON integer — an int, never a bool. A float is refused even
+    when whole: 2020.0 is not the integer the field asks for, and 2020.7 must
+    not truncate to 2020 on the quiet."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _normalize_timestamp(raw: Any) -> tuple[str | None, str | None]:
     """A client-supplied timestamp, normalized to the fixed-width UTC ISO
     form the rest of the app stores (design.md §4), or an error message.
@@ -291,9 +304,12 @@ def _ingest_checkin(db: Session, user, item: Any) -> tuple[str | None, str | Non
     rating_value: int | None = None
     raw_rating = item.get("rating")
     if raw_rating is not None:
+        if not _is_json_number(raw_rating):
+            return checkin_id, "Rating must be a number."
         try:
             rating_float = float(raw_rating)
-        except (TypeError, ValueError, OverflowError):
+        except OverflowError:
+            # A JSON integer too large for a float.
             return checkin_id, "Rating must be a number."
         if (error := validate_rating(rating_float)) is not None:
             return checkin_id, error
@@ -393,9 +409,12 @@ async def post_drinks(request: Request, db: Session = Depends(get_db)):
     abv_value: float | None = None
     raw_abv = body.get("abv")
     if raw_abv is not None:
+        if not _is_json_number(raw_abv):
+            raise HTTPException(status_code=422, detail="ABV must be a number.")
         try:
             abv_value = float(raw_abv)
-        except (TypeError, ValueError, OverflowError):
+        except OverflowError:
+            # A JSON integer too large for a float.
             raise HTTPException(status_code=422, detail="ABV must be a number.")
         if (error := validate_abv(abv_value)) is not None:
             raise HTTPException(status_code=422, detail=error)
@@ -403,10 +422,9 @@ async def post_drinks(request: Request, db: Session = Depends(get_db)):
     vintage_value: int | None = None
     raw_vintage = body.get("vintage")
     if raw_vintage is not None:
-        try:
-            vintage_value = int(raw_vintage)
-        except (TypeError, ValueError, OverflowError):
+        if not _is_json_whole_number(raw_vintage):
             raise HTTPException(status_code=422, detail="Vintage must be a whole number.")
+        vintage_value = raw_vintage
         if (error := validate_vintage(vintage_value)) is not None:
             raise HTTPException(status_code=422, detail=error)
 
@@ -561,9 +579,12 @@ async def update_drink(request: Request, drink_id: str, db: Session = Depends(ge
     abv_value: float | None = None
     raw_abv = body.get("abv")
     if raw_abv is not None:
+        if not _is_json_number(raw_abv):
+            raise HTTPException(status_code=422, detail="ABV must be a number.")
         try:
             abv_value = float(raw_abv)
-        except (TypeError, ValueError, OverflowError):
+        except OverflowError:
+            # A JSON integer too large for a float.
             raise HTTPException(status_code=422, detail="ABV must be a number.")
         if (error := validate_abv(abv_value)) is not None:
             raise HTTPException(status_code=422, detail=error)
@@ -571,10 +592,9 @@ async def update_drink(request: Request, drink_id: str, db: Session = Depends(ge
     vintage_value: int | None = None
     raw_vintage = body.get("vintage")
     if raw_vintage is not None:
-        try:
-            vintage_value = int(raw_vintage)
-        except (TypeError, ValueError, OverflowError):
+        if not _is_json_whole_number(raw_vintage):
             raise HTTPException(status_code=422, detail="Vintage must be a whole number.")
+        vintage_value = raw_vintage
         if (error := validate_vintage(vintage_value)) is not None:
             raise HTTPException(status_code=422, detail=error)
 

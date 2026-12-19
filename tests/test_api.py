@@ -361,6 +361,22 @@ def test_checkins_rejects_invalid_ratings(authed, drink, rating):
     assert body["rejected"][0]["error"]
 
 
+@pytest.mark.parametrize("rating", [True, False, "3.5", "abc"])
+def test_checkins_reject_a_non_number_rating(authed, drink, rating):
+    # JSON's true/false and numeric strings are not numbers: the rating field
+    # takes an int or a float, nothing else (design.md §5). A bool used to
+    # ride through float() as 1.0 and store a rating nobody asked for.
+    client, token = authed
+    body = client.post(
+        "/api/checkins",
+        json={"checkins": [{"id": new_id(), "drink_id": drink.id, "rating": rating}]},
+        headers={"X-CSRF-Token": token},
+    ).json()
+    assert body["accepted"] == []
+    assert len(body["rejected"]) == 1
+    assert body["rejected"][0]["error"]
+
+
 def test_checkins_rejects_an_unknown_drink(authed):
     client, token = authed
     body = client.post(
@@ -660,6 +676,66 @@ def test_drinks_reject_an_infinite_vintage(authed, producer):
         "/api/drinks",
         content=payload.encode(),
         headers={"Content-Type": "application/json", "X-CSRF-Token": token},
+    )
+    assert response.status_code == 422
+
+
+def test_drinks_create_accepts_a_number_abv_and_whole_vintage(authed, producer, db):
+    client, token = authed
+    drink_id = new_id()
+    response = client.post(
+        "/api/drinks",
+        json={
+            "id": drink_id,
+            "name": "X",
+            "producer_id": producer.id,
+            "category": "beer",
+            "abv": 5.5,
+            "vintage": 2020,
+        },
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 200
+    db.rollback()
+    row = db.get(Drink, drink_id)
+    assert row.abv == 5.5
+    assert row.vintage == 2020
+
+
+@pytest.mark.parametrize("abv", [True, "5.5"])
+def test_drinks_reject_a_non_number_abv(authed, producer, abv):
+    # JSON's true/false and numeric strings are not numbers (design.md §5).
+    client, token = authed
+    response = client.post(
+        "/api/drinks",
+        json={
+            "id": new_id(),
+            "name": "X",
+            "producer_id": producer.id,
+            "category": "beer",
+            "abv": abv,
+        },
+        headers={"X-CSRF-Token": token},
+    )
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("vintage", [2020.7, 2020.0, "2020", True])
+def test_drinks_reject_a_non_whole_vintage(authed, producer, vintage):
+    # A float truncates silently on the quiet (2020.7 stored 2020) and a
+    # bool is not a number at all; the field takes an int, full stop — the
+    # same refusal the HTML form's int() gives a non-whole value.
+    client, token = authed
+    response = client.post(
+        "/api/drinks",
+        json={
+            "id": new_id(),
+            "name": "X",
+            "producer_id": producer.id,
+            "category": "beer",
+            "vintage": vintage,
+        },
+        headers={"X-CSRF-Token": token},
     )
     assert response.status_code == 422
 
