@@ -6,11 +6,12 @@ after the 0.4.0 work landed.
 
 ## 0.5.0
 
-The shelf, cleaned out: the pickers' DOMParser merge and the
-`offline_sync.js` split (refactors from the 0.3.1 review), venue suggestions
-on the check-in form, and login rate-limiting. The release also carries the
-catalog work that landed after 0.4.0 without its own scope section — drink
-and producer editing, catalog/timeline filtering by tag, and the tags page.
+The 0.4.0 shelf, cleaned out — the two refactors from the 0.3.1 review, venue
+suggestions, and login rate-limiting — plus the deferred decisions that came
+due: changing a drink's producer, the index pages' creation links, and the
+rating slider. The release also carries the catalog work that landed after
+0.4.0 without its own scope section — drink and producer editing,
+catalog/timeline filtering by tag, and the tags page.
 
 ### 1. Pickers: merge results as data, not DOM — landed
 
@@ -49,21 +50,44 @@ behind the documented TLS proxy every request carries the proxy's address, so
 a per-IP limit would let anyone lock out the whole instance. flows.md records
 the variant.
 
+### 5. Change a drink's producer — landed
+
+The edit form showed the producer and did not change it. It now carries the
+producer — the same picker the creation form runs, pre-filled with the row's —
+and the move re-runs the dedupe check against the target producer, so one
+active drink per (producer, name) still holds. The payload carries the
+producer on both the HTML and the API edit, and the offline edit op rides it
+too: a typed-but-unpicked name resolves against the local catalog first.
+design.md §5 and flows.md record it.
+
+### 6. Always offer creation on the index pages — landed
+
+The "add a drink" / "add a producer" links existed only in the empty state, so
+a catalog with rows offered no way to add. Both indexes now carry the link
+under the title, always; the empty state keeps its "No drinks yet." line
+without repeating the link.
+
+### 7. Rating as a slider — landed
+
+The deferred decision, settled. The number field stays the field that posts —
+empty = no rating, the whole story with JS disabled — and a slider beside it
+fills it. A slider has no "none" state, so the field stays authoritative: the
+slider ships hidden, appears only once its script runs, and is enhancement
+only. design.md §5 and flows.md record it.
+
 ## Also on the shelf (not committed scope)
 
-- The rating slider and changing a drink's producer — deferred decisions
-  (flows.md); the slider collides with the no-JS contract, and the producer
-  move was deferred again when the edit form landed.
 - Offline venue suggestions — the local catalog would need to carry venues (a
   snapshot schema bump); the server-side typeahead covers the need for now.
+  Earmarked as the next batch after 0.5.0.
 - Container-as-root — deliberate for a minimal single-container setup
   (Dockerfile + README), kept.
 - The snapshot watermark on merges — there is no merge tool yet; design.md §9
   records what the M4 merge tool owes (a merge must move the watermark, or
   the offline catalog keeps replaced rows).
 
-The next scope after 0.5.0 is **M4 — Community** (design.md §9): follows, the
-feed, the merge admin tool, and the Untappd import.
+The milestone after this shelf is **M4 — Community** (design.md §9): follows,
+the feed, the merge admin tool, and the Untappd import.
 
 ## 0.4.0 (shipped)
 
