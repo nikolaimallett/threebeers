@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+
+{% block title %}Tags — threebeers{% endblock %}
+
+{% block content %}
+<h1>Tags</h1>
+
+{% if tags %}
+<ul class="catalog-list">
+  {% for tag, count in tags %}
+  <li>
+    <a href="/drinks?tag={{ tag.name|urlencode }}">{{ tag.name }}</a>
+    — {{ count }} drink{{ "s" if count != 1 else "" }}
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p>No tags yet. <a href="/drinks/new">Add a drink</a>.</p>
+{% endif %}
+{% endblock %}

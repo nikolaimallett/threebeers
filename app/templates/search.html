@@ -21,6 +21,15 @@
       {% endfor %}
     </select>
   </label>
+  <label class="field">
+    <span>Tag</span>
+    <select name="tag">
+      <option value="">— all tags —</option>
+      {% for t in tags %}
+      <option value="{{ t.name }}"{% if t.name_norm == tag %} selected{% endif %}>{{ t.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
   <button type="submit">Search</button>
 </form>
 

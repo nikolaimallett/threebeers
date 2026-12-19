@@ -68,6 +68,13 @@ default (§7 `THREEBEERS_ALLOW_SIGNUP` can close it, but the default is open).
 
 - **Permission:** already logged in → redirect to `/`.
 - **Error:** CSRF failure → 400.
+- **Throttle:** repeated misses block the username — the form answers "Too
+  many attempts. Try again later." until the window rolls past them. The
+  counters are per username and in-process (a restart clears them, which only
+  loosens the throttle); every username misses alike, existing or not, so the
+  answer reveals nothing about which usernames exist. There is no per-IP
+  counter: behind the TLS proxy every request carries the proxy's address, so
+  a per-IP limit would lock out the whole instance.
 
 **Exit:** logged in.
 
@@ -174,7 +181,9 @@ get a 403.
 
 - **Admin identity** is an `is_admin` column on `users` (`design.md` §4). `THREEBEERS_ADMIN_USER`
   bootstraps the first admin by setting it; additional admins are promoted through the admin area
-  (`POST /admin/users/{id}/promote`, `design.md` §5).
+  (`POST /admin/users/{id}/promote`, `design.md` §5). While signup is open the bootstrap name is
+  first-come-first-served: whoever signs up with it first becomes admin — the server warns at
+  startup while the name is unclaimed (`design.md` §7).
 - **Deleted accounts keep their check-ins, anonymized** — check-ins render under a "deleted user"
   placeholder with no profile link. History and drink stats survive. See [Privacy model](#privacy-model).
 - Promotion is additive — there is no demote in v1.
@@ -199,9 +208,14 @@ a drink page · the first-run CTA.
    - **Drink** (required) — searchable combobox with JS; a plain text input with JS disabled.
    - **Rating** (optional) — plain number field, `step=0.5`, empty = no rating. Range 0–5 in 0.5
      steps; **0 is the valid floor** (0 = "didn't like it"). Stored doubled as an integer 0–10
-     (`design.md` §4). Shown as a **number** (e.g. "3.5") — no star widget, works with JS disabled.
+     (`design.md` §4). Shown as a **number** (e.g. "3.5") — no star widget. With JS a **slider**
+     appears beside the field and fills it; the field stays the one that posts, and with JS
+     disabled the slider is absent and the field is the whole story.
    - **Note** (optional) — free text.
-   - **Venue** (optional) — free text.
+   - **Venue** (optional) — free text with a typeahead: the venues logged
+     before are suggested as it is typed (the person's own only, most recent
+     first); any name is still accepted. The suggestions need the server —
+     offline, the field works as plain text.
 2. Drink picker: type → search the **local catalog (FTS5)** first, then **(if online) the server**;
    merge results, **local wins on id**. Pick a drink, or choose **"Create this drink"** when nothing
    matches. **No-JS:** the picker degrades to a plain text input; on submit the server resolves the
@@ -224,10 +238,6 @@ a drink page · the first-run CTA.
 - **Offline:** outbox + "queued" banner; flushes on reconnect (`design.md` §6).
 
 **Exit:** timeline showing the new check-in (or a "queued" indicator).
-
-**Notes:**
-- The rating is planned to become a slider (especially on mobile) — a deferred decision that
-  revisits the "shown as a number" line above. See [Deferred decisions](#deferred-decisions).
 
 ### Create drink (M1)
 
@@ -277,6 +287,30 @@ a drink page · the first-run CTA.
 
 **Exit:** back in drink creation (producer filled), or on the new producer's page.
 
+### Edit drink / producer (0.5)
+
+**Entry:** "Edit" on a drink or producer page (logged in). The catalog is shared, so any logged-in
+user can edit a row.
+
+**Happy path:**
+
+1. Open the edit form: the same fields as creation, pre-filled with the row's values. A drink's
+   producer is editable — the form carries it, pre-filled with the row's; moving it re-runs the
+   dedupe check against the target producer.
+2. Submit → the row is updated (`name_norm` recomputed, `updated_at` stamped) → back to the row's
+   page. The edit propagates: the watermark moves and the changes delta carries it — and the
+   drink's tags — to other devices (design.md §5).
+
+**Variants:**
+
+- **Error:** a rename — or a move onto a producer that already has a drink with this name —
+  colliding with another row → inline error, form preserved (the dedupe check excludes the row
+  being edited and runs against the target producer); validation error → form preserved.
+- **Merged:** editing a merged row is refused — it has been replaced, not edited.
+- **Offline:** the edit queues in the outbox and flushes when connected (design.md §6).
+
+**Exit:** on the edited row's page; offline, on the timeline with the edit queued.
+
 ### Search (M1)
 
 **Engine (shared by every surface):** FTS5 over two indexes — **drinks** (name, producer name, style)
@@ -284,18 +318,20 @@ and **producers** (name) — plus a normalized-substring **LIKE** fallback if FT
 (`design.md` §6). FTS matches each typed token as a **prefix** query — "mill" finds "Miller Lite" —
 so partial names work.
 
-**Surface 1 — search page** (`GET /search?q=&category=`), server-rendered:
+**Surface 1 — search page** (`GET /search?q=&category=&tag=`), server-rendered:
 
 **Entry:** search bar in the header (every page) · drinks index.
 
 **Happy path:**
 
-1. Type a query; optionally pick a **category**.
-2. Submit → `GET /search?q=<query>&category=<category>`. It's a plain GET form (works with JS
+1. Type a query; optionally pick a **category** and/or a **tag**.
+2. Submit → `GET /search?q=<query>&category=<category>&tag=<tag>`. It's a plain GET form (works with JS
    disabled); HTMX layers debounced partial updates on top when JS is on.
 3. Server runs the FTS5 query, ranked by **bm25** relevance.
 4. Render results in two sections — **Drinks** and **Producers**. The category filter applies to
-   **drinks only** (producers have no category).
+   **drinks only** (producers have no category); the tag filter narrows the drink results to drinks
+   carrying the tag — and a name that matches no tag narrows them to nothing, where an unknown
+   category is ignored.
 5. Tap a result → drink page or producer page.
 
 **Surface 2 — check-in drink picker** (covered under [Check-in](#check-in-m1)): local FTS5 first,
@@ -327,7 +363,7 @@ slug URL — `/drinks/miller-high-life` or `/producers/miller-brewing/miller-hig
 **Happy path:**
 
 1. Header: drink name · producer (link) · category · style · ABV · vintage (if set) · tags (if
-   any) · notes.
+   any — each links to the tag-filtered catalog) · notes.
 2. **Stats line:** check-in count + average rating (if any).
 3. Check-in list, newest first: user · rating · note · venue · time. Capped, with **"load
    more."**
@@ -365,6 +401,24 @@ slug URL — `/drinks/miller-high-life` or `/producers/miller-brewing/miller-hig
 
 **Exit:** tap a drink → [drink detail](#drink-detail-m1).
 
+### Tags page (0.5)
+
+**Entry:** "Tags" in the header nav.
+
+**Happy path:**
+
+1. Every tag with its count of live drinks, most-used first — the catalog sliced by taste.
+2. Tap a tag → the drinks index filtered by it: the page names the active tag, offers a clear
+   link, and lists the drinks carrying it.
+
+**Variants:**
+
+- **Empty:** no tags yet → empty state + "add a drink" CTA (the drink form is where tags are born).
+- **Stale name:** a `?tag=` value that matches no tag shows the empty list, not the full one —
+  the filter is honest about itself.
+
+**Exit:** the tag-filtered drinks index.
+
 ### Check-in detail (M1)
 
 **Entry:** tap a check-in from the drink detail page · from the timeline · from a profile.
@@ -397,6 +451,9 @@ slug URL — `/drinks/miller-high-life` or `/producers/miller-brewing/miller-hig
 **Variants:**
 
 - **Empty:** empty feed → first-run state + "log your first drink" CTA.
+- **Tag filter:** `/?tag=` narrows the feed to check-ins whose drink carries the tag — the page
+  shows the active tag with a clear link, and "load more" carries the filter. A name that matches
+  no tag → the filtered empty state.
 - **Offline:** cached page (stale-while-revalidate); queued check-ins show a "queued" indicator.
 - Pagination → "load more."
 
@@ -623,17 +680,3 @@ decided:*
   one routine now** so a barcode criterion is a one-place change later.
 
 This sketch will be fleshed into full flows before M5 is built.
-
----
-
-## Deferred decisions
-
-Product notes kept for later. Each lands in the flow it belongs to when its turn comes; remove
-the note then.
-
-- **Check-in rating as a slider** (especially on mobile). The form currently shows the rating as
-  a number and works with JS disabled ([Check-in](#check-in-m1); `design.md` §4). A slider
-  collides with that line: a native range input posts without JS, but showing the live value
-  needs JS. Revisit the contract when doing it.
-- **Add buttons on the Drinks and Producers index pages.** The "add a drink" / "add a producer"
-  links exist only in the empty state today; both pages should always offer creation.

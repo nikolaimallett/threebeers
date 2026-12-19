@@ -12,12 +12,13 @@ accepted no-op, so a flush that retries after a dropped connection never
 duplicates (design.md §5).
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.catalog import (
@@ -39,7 +40,7 @@ from app.checkins import (
 )
 from app.db import get_db
 from app.models import Checkin, Drink, Producer
-from app.security import get_current_user, verify_csrf_token
+from app.security import csrf_binding, get_current_user, verify_csrf_token
 from app.snapshot import (
     SCHEMA_VERSION,
     build_snapshot,
@@ -55,6 +56,12 @@ router = APIRouter(prefix="/api")
 # (design.md §7: /data holds threebeers.db and snapshot/).
 SNAPSHOT_FILENAME = "catalog.db"
 SNAPSHOT_MEDIA_TYPE = "application/x-sqlite3"
+
+# A client-supplied created_at is the device's clock at the moment the row was
+# made — always in the past. The tolerance keeps a device a few minutes fast
+# from sticking its outbox; a wrong-year clock is refused, because a future
+# check-in would pin the top of the timeline forever.
+FUTURE_TOLERANCE = timedelta(minutes=5)
 
 
 # --- guards ----------------------------------------------------------------------
@@ -73,7 +80,7 @@ def _require_csrf(request: Request) -> None:
     """State-changing API writes are CSRF-protected like form POSTs (design.md
     §10). The token rides in a header: the client reads the one the page
     renders and echoes it back."""
-    if not verify_csrf_token(request.headers.get("x-csrf-token", "")):
+    if not verify_csrf_token(request.headers.get("x-csrf-token", ""), csrf_binding(request)):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
 
@@ -113,11 +120,27 @@ def _optional_text(body: dict, key: str) -> str | None:
     return value.strip() or None
 
 
+def _is_json_number(value: Any) -> bool:
+    """True for a JSON number — an int or a float, never a bool (JSON's
+    true/false is not a number) and never a string."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_json_whole_number(value: Any) -> bool:
+    """True for a JSON integer — an int, never a bool. A float is refused even
+    when whole: 2020.0 is not the integer the field asks for, and 2020.7 must
+    not truncate to 2020 on the quiet."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _normalize_timestamp(raw: Any) -> tuple[str | None, str | None]:
     """A client-supplied timestamp, normalized to the fixed-width UTC ISO
     form the rest of the app stores (design.md §4), or an error message.
     Returns (None, None) when the field is absent so the caller can default
-    it — an offline client may omit it and mean "now"."""
+    it — an offline client may omit it and mean "now". A timestamp more than
+    FUTURE_TOLERANCE ahead of the server's clock is refused: the field is the
+    device's clock at logging time, and a wrong-year clock must not stick
+    rows at the top of the timeline."""
     if raw is None:
         return None, None
     if not isinstance(raw, str):
@@ -126,7 +149,10 @@ def _normalize_timestamp(raw: Any) -> tuple[str | None, str | None]:
         moment = datetime.fromisoformat(raw)
     except ValueError:
         return None, "Timestamp is not valid ISO 8601."
-    return to_iso(_as_utc(moment)), None
+    moment = _as_utc(moment)
+    if moment > datetime.now(UTC) + FUTURE_TOLERANCE:
+        return None, "Timestamp is in the future."
+    return to_iso(moment), None
 
 
 # --- snapshot --------------------------------------------------------------------
@@ -135,22 +161,30 @@ def _normalize_timestamp(raw: Any) -> tuple[str | None, str | None]:
 @router.get("/snapshot")
 def get_snapshot(request: Request, db: Session = Depends(get_db)):
     """The full catalog as a prebuilt SQLite file (design.md §5). Built on
-    demand and cached to the volume; rebuilt when its watermark trails the
-    database's or its schema version is old. ``If-None-Match`` against the
-    watermark returns 304."""
+    demand and cached to the volume. The ETag is the file's watermark and may
+    trail the database's: a conditional GET that matches it returns 304 and
+    the client closes the gap with /api/changes — rebuilding the file on every
+    catalog move would move the ETag and turn every delta into a full
+    re-download. The file is rebuilt when it is missing or unreadable, when
+    its schema version is old (an old-schema file never 304s, so the client
+    always lands on the new shape even when the watermark has not moved), or
+    when the request carries no ``If-None-Match`` — a full download always
+    gets the current catalog."""
     _require_user(request, db)
     snapshot_path = request.app.state.snapshot_dir / SNAPSHOT_FILENAME
+    wants_full = not request.headers.get("if-none-match")
 
     with request.app.state.snapshot_lock:
         watermark = current_watermark(db)
         built = snapshot_watermark(snapshot_path)
         version = snapshot_schema_version(snapshot_path)
-        if built is None or version != SCHEMA_VERSION or built < watermark:
+        schema_is_old = version != SCHEMA_VERSION
+        if built is None or schema_is_old or wants_full:
             build_snapshot(db, snapshot_path)
             built = watermark
 
     etag = f'"{built}"'
-    if request.headers.get("if-none-match", "").strip() == etag:
+    if not schema_is_old and request.headers.get("if-none-match", "").strip() == etag:
         return Response(status_code=304)
     return FileResponse(
         snapshot_path,
@@ -164,9 +198,12 @@ def get_snapshot(request: Request, db: Session = Depends(get_db)):
 
 @router.get("/changes")
 def get_changes(request: Request, since: str = "", db: Session = Depends(get_db)):
-    """The catalog delta since ``since`` (design.md §5): rows created after
-    the watermark, as ``op: "upsert"`` entries. Merged/tombstoned ops arrive
-    with the M4 merge tool; in 0.3.0 only upserts are reachable."""
+    """The catalog delta since ``since`` (design.md §5): rows created or edited
+    after the watermark, as ``op: "upsert"`` entries — an edit stamps
+    ``updated_at``, so it rides the delta too. Only live rows ride: merged and
+    hidden rows stay out, the same rule the snapshot carries — a delta must not
+    resurrect a row the server has replaced. Merged/tombstoned ops arrive with
+    the M4 merge tool; upserts are the only op reachable today."""
     _require_user(request, db)
     if not since:
         raise HTTPException(status_code=400, detail="since is required.")
@@ -178,20 +215,30 @@ def get_changes(request: Request, since: str = "", db: Session = Depends(get_db)
     drink_rows = db.execute(
         text(
             "SELECT id, name, producer_id, category, style, abv, vintage"
-            " FROM drinks WHERE created_at > :since ORDER BY created_at, id"
+            " FROM drinks"
+            " WHERE (created_at > :since OR updated_at > :since)"
+            " AND active = 1 AND merged_into IS NULL"
+            " ORDER BY created_at, id"
         ),
         {"since": since},
-    )
+    ).all()
     producer_rows = db.execute(
         text(
             "SELECT id, name, kind, location FROM producers"
-            " WHERE created_at > :since ORDER BY created_at, id"
+            " WHERE (created_at > :since OR updated_at > :since)"
+            " AND merged_into IS NULL"
+            " ORDER BY created_at, id"
         ),
         {"since": since},
-    )
+    ).all()
+
+    # Tags ride the drink upserts (design.md §5): a tag edit propagates to the
+    # local catalog, which keeps the drink_tags join.
+    tags_by_drink = _tags_by_drink(db, [row[0] for row in drink_rows])
     drinks = [
         {"op": "upsert", "id": row[0], "name": row[1], "producer_id": row[2],
-         "category": row[3], "style": row[4], "abv": row[5], "vintage": row[6]}
+         "category": row[3], "style": row[4], "abv": row[5], "vintage": row[6],
+         "tags": tags_by_drink.get(row[0], [])}
         for row in drink_rows
     ]
     producers = [
@@ -201,6 +248,25 @@ def get_changes(request: Request, since: str = "", db: Session = Depends(get_db)
     # The watermark is read in the same transaction as the rows above, so the
     # client can advance past exactly what it received.
     return {"watermark": current_watermark(db), "drinks": drinks, "producers": producers}
+
+
+def _tags_by_drink(db: Session, drink_ids: list[str]) -> dict[str, list[dict]]:
+    """Each drink's tags as {id, name} objects, keyed by drink id — one batched
+    query, so a delta's drinks fetch their tags together, not one per drink."""
+    if not drink_ids:
+        return {}
+    rows = db.execute(
+        text(
+            "SELECT dt.drink_id, t.id, t.name FROM drink_tags dt"
+            " JOIN tags t ON t.id = dt.tag_id"
+            " WHERE dt.drink_id IN :drink_ids"
+        ).bindparams(bindparam("drink_ids", expanding=True)),
+        {"drink_ids": drink_ids},
+    )
+    tags: dict[str, list[dict]] = {}
+    for drink_id, tag_id, tag_name in rows:
+        tags.setdefault(drink_id, []).append({"id": tag_id, "name": tag_name})
+    return tags
 
 
 # --- check-ins -------------------------------------------------------------------
@@ -246,8 +312,13 @@ def _ingest_checkin(db: Session, user, item: Any) -> tuple[str | None, str | Non
 
     # Idempotent: the id already exists, so this is a retry, not a new row.
     # Client-generated UUIDv7 ids make a cross-user collision impractical
-    # (design.md §4), so an existing id is accepted regardless of owner.
-    if db.get(Checkin, checkin_id) is not None:
+    # (design.md §4). An id the caller owns is an accepted no-op; one owned
+    # by someone else is refused — accepting it would settle the poster's
+    # record as sent while nothing of theirs is stored (design.md §5).
+    existing = db.get(Checkin, checkin_id)
+    if existing is not None:
+        if existing.user_id != user.id:
+            return checkin_id, "That check-in id is already in use."
         return checkin_id, None
 
     drink = db.get(Drink, item.get("drink_id") or "")
@@ -257,9 +328,12 @@ def _ingest_checkin(db: Session, user, item: Any) -> tuple[str | None, str | Non
     rating_value: int | None = None
     raw_rating = item.get("rating")
     if raw_rating is not None:
+        if not _is_json_number(raw_rating):
+            return checkin_id, "Rating must be a number."
         try:
             rating_float = float(raw_rating)
-        except (TypeError, ValueError):
+        except OverflowError:
+            # A JSON integer too large for a float.
             return checkin_id, "Rating must be a number."
         if (error := validate_rating(rating_float)) is not None:
             return checkin_id, error
@@ -283,8 +357,10 @@ def _ingest_checkin(db: Session, user, item: Any) -> tuple[str | None, str | Non
             user_id=user.id,
             drink_id=drink.id,
             rating=rating_value,
-            note=note.strip() if isinstance(note, str) else None,
-            venue=venue.strip() if isinstance(venue, str) else None,
+            # A blank optional field stores NULL, the way the HTML forms store
+            # it — not an empty string the two paths would disagree on.
+            note=(note.strip() or None) if isinstance(note, str) else None,
+            venue=(venue.strip() or None) if isinstance(venue, str) else None,
             created_at=created_at,
             logged_at=utcnow_iso(),
             deleted=0,
@@ -328,8 +404,12 @@ async def post_drinks(request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=422, detail="A drink needs an id.")
     if not is_valid_id(drink_id):
         raise HTTPException(status_code=422, detail="A drink id is not valid.")
-    if db.get(Drink, drink_id) is not None:
-        # Idempotent re-post: the row exists, nothing to do.
+    existing = db.get(Drink, drink_id)
+    if existing is not None:
+        # Idempotent re-post: a row the caller owns is a no-op. One owned by
+        # someone else is refused rather than settled as sent (design.md §5).
+        if existing.created_by != user.id:
+            raise HTTPException(status_code=409, detail="That drink id is already in use.")
         return {"id": drink_id, "created": False}
 
     name = body.get("name", "")
@@ -353,9 +433,12 @@ async def post_drinks(request: Request, db: Session = Depends(get_db)):
     abv_value: float | None = None
     raw_abv = body.get("abv")
     if raw_abv is not None:
+        if not _is_json_number(raw_abv):
+            raise HTTPException(status_code=422, detail="ABV must be a number.")
         try:
             abv_value = float(raw_abv)
-        except (TypeError, ValueError):
+        except OverflowError:
+            # A JSON integer too large for a float.
             raise HTTPException(status_code=422, detail="ABV must be a number.")
         if (error := validate_abv(abv_value)) is not None:
             raise HTTPException(status_code=422, detail=error)
@@ -363,10 +446,9 @@ async def post_drinks(request: Request, db: Session = Depends(get_db)):
     vintage_value: int | None = None
     raw_vintage = body.get("vintage")
     if raw_vintage is not None:
-        try:
-            vintage_value = int(raw_vintage)
-        except (TypeError, ValueError):
+        if not _is_json_whole_number(raw_vintage):
             raise HTTPException(status_code=422, detail="Vintage must be a whole number.")
+        vintage_value = raw_vintage
         if (error := validate_vintage(vintage_value)) is not None:
             raise HTTPException(status_code=422, detail=error)
 
@@ -383,6 +465,7 @@ async def post_drinks(request: Request, db: Session = Depends(get_db)):
             detail="A drink with this name already exists for this producer.",
         )
 
+    stamp = created_at or utcnow_iso()
     drink = Drink(
         id=drink_id,
         name=name.strip(),
@@ -394,11 +477,24 @@ async def post_drinks(request: Request, db: Session = Depends(get_db)):
         vintage=vintage_value,
         notes=_optional_text(body, "notes"),
         created_by=user.id,
-        created_at=created_at or utcnow_iso(),
+        created_at=stamp,
+        updated_at=stamp,
     )
     drink.tags = resolve_tags(db, clean_tag_names(raw_tags), user.id)
     db.add(drink)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # The check passed, but a concurrent create won the race and the
+        # unique index refused ours (design.md §4): answer the same refusal
+        # the check would have produced.
+        db.rollback()
+        if find_duplicate_drink(db, producer.id, normalized) is None:
+            raise  # not a name collision — the generic handler logs it
+        raise HTTPException(
+            status_code=422,
+            detail="A drink with this name already exists for this producer.",
+        )
     return {"id": drink_id, "created": True}
 
 
@@ -418,7 +514,12 @@ async def post_producers(request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=422, detail="A producer needs an id.")
     if not is_valid_id(producer_id):
         raise HTTPException(status_code=422, detail="A producer id is not valid.")
-    if db.get(Producer, producer_id) is not None:
+    existing = db.get(Producer, producer_id)
+    if existing is not None:
+        # Idempotent re-post: an own row is a no-op; someone else's id is
+        # refused rather than settled as sent (design.md §5).
+        if existing.created_by != user.id:
+            raise HTTPException(status_code=409, detail="That producer id is already in use.")
         return {"id": producer_id, "created": False}
 
     name = body.get("name", "")
@@ -439,6 +540,7 @@ async def post_producers(request: Request, db: Session = Depends(get_db)):
             detail="A producer with this name already exists.",
         )
 
+    stamp = created_at or utcnow_iso()
     db.add(
         Producer(
             id=producer_id,
@@ -448,8 +550,184 @@ async def post_producers(request: Request, db: Session = Depends(get_db)):
             location=_optional_text(body, "location"),
             notes=_optional_text(body, "notes"),
             created_by=user.id,
-            created_at=created_at or utcnow_iso(),
+            created_at=stamp,
+            updated_at=stamp,
         )
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # The check passed, but a concurrent create won the race and the
+        # unique index refused ours (design.md §4): answer the same refusal
+        # the check would have produced.
+        db.rollback()
+        if find_duplicate_producer(db, normalized) is None:
+            raise  # not a name collision — the generic handler logs it
+        raise HTTPException(
+            status_code=422,
+            detail="A producer with this name already exists.",
+        )
     return {"id": producer_id, "created": True}
+
+
+# --- catalog edits ------------------------------------------------------------------
+
+
+@router.post("/drinks/{drink_id}")
+async def update_drink(request: Request, drink_id: str, db: Session = Depends(get_db)):
+    """Apply an offline drink edit (design.md §5): the row is addressed by its
+    id, so a rename re-runs the dedupe check excluding this row and a merged
+    row is refused. Re-posting the same edit lands the same row."""
+    user = _require_user(request, db)
+    _require_csrf(request)
+    drink = db.get(Drink, drink_id)
+    if drink is None:
+        raise HTTPException(status_code=404, detail="That drink doesn't exist.")
+    if drink.merged_into is not None:
+        raise HTTPException(status_code=409, detail="That drink was merged into another.")
+    body = await _json_body(request)
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Expected a JSON object.")
+
+    name = body.get("name", "")
+    if (error := validate_name(name) if isinstance(name, str) else "Name is required.") is not None:
+        raise HTTPException(status_code=422, detail=error)
+    category = body.get("category", "")
+    if (error := validate_category(category)) is not None:
+        raise HTTPException(status_code=422, detail=error)
+
+    # The producer is editable: the payload carries the target by id. A
+    # missing producer_id leaves the row where it is; a present one that does
+    # not resolve is refused (the resolution the form runs).
+    target_producer_id = drink.producer_id
+    raw_producer = body.get("producer_id")
+    if raw_producer:
+        if not isinstance(raw_producer, str):
+            raise HTTPException(status_code=422, detail="Producer is required.")
+        target = db.get(Producer, raw_producer)
+        if target is None or target.merged_into is not None:
+            raise HTTPException(status_code=422, detail="That producer doesn't exist.")
+        target_producer_id = target.id
+
+    raw_tags = body.get("tags") or []
+    if not isinstance(raw_tags, list) or not all(isinstance(tag, str) for tag in raw_tags):
+        raise HTTPException(status_code=422, detail="Tags must be a list of names.")
+
+    abv_value: float | None = None
+    raw_abv = body.get("abv")
+    if raw_abv is not None:
+        if not _is_json_number(raw_abv):
+            raise HTTPException(status_code=422, detail="ABV must be a number.")
+        try:
+            abv_value = float(raw_abv)
+        except OverflowError:
+            # A JSON integer too large for a float.
+            raise HTTPException(status_code=422, detail="ABV must be a number.")
+        if (error := validate_abv(abv_value)) is not None:
+            raise HTTPException(status_code=422, detail=error)
+
+    vintage_value: int | None = None
+    raw_vintage = body.get("vintage")
+    if raw_vintage is not None:
+        if not _is_json_whole_number(raw_vintage):
+            raise HTTPException(status_code=422, detail="Vintage must be a whole number.")
+        vintage_value = raw_vintage
+        if (error := validate_vintage(vintage_value)) is not None:
+            raise HTTPException(status_code=422, detail=error)
+
+    normalized = normalize_name(name)
+    # The dedupe intent, scoped to the target producer: moving the drink
+    # re-runs it against the producer it is moving to (design.md §4).
+    duplicate = find_duplicate_drink(db, target_producer_id, normalized)
+    if duplicate is not None and duplicate.id != drink.id:
+        raise HTTPException(
+            status_code=422,
+            detail="A drink with this name already exists for this producer.",
+        )
+
+    # Tags resolve before the edit is applied: a raced tag name rolls back
+    # cleanly here (resolve_tags retries), where a rollback after the edit
+    # would discard the pending edit too.
+    tag_rows = resolve_tags(db, clean_tag_names(raw_tags), user.id)
+
+    try:
+        drink.producer_id = target_producer_id
+        drink.name = name.strip()
+        drink.name_norm = normalized
+        drink.category = category
+        drink.style = _optional_text(body, "style")
+        drink.abv = abv_value
+        drink.vintage = vintage_value
+        drink.notes = _optional_text(body, "notes")
+        drink.tags = tag_rows
+        drink.updated_at = utcnow_iso()
+        db.commit()
+    except IntegrityError:
+        # The edit raced a concurrent create of the same (producer, name): the
+        # index refused it (design.md §4). Answer the same refusal the check
+        # would have produced. (The whole edit is inside the try: the tags
+        # assignment flushes too, so the collision can surface before the
+        # commit.)
+        db.rollback()
+        duplicate = find_duplicate_drink(db, target_producer_id, normalized)
+        if duplicate is None or duplicate.id == drink.id:
+            raise  # not a name collision — the generic handler logs it
+        raise HTTPException(
+            status_code=422,
+            detail="A drink with this name already exists for this producer.",
+        )
+    return {"id": drink.id, "updated": True}
+
+
+@router.post("/producers/{producer_id}")
+async def update_producer(request: Request, producer_id: str, db: Session = Depends(get_db)):
+    """Apply an offline producer edit (design.md §5): a rename re-runs the
+    dedupe check excluding this row and a merged row is refused. Re-posting the
+    same edit lands the same row."""
+    _require_user(request, db)
+    _require_csrf(request)
+    producer = db.get(Producer, producer_id)
+    if producer is None:
+        raise HTTPException(status_code=404, detail="That producer doesn't exist.")
+    if producer.merged_into is not None:
+        raise HTTPException(status_code=409, detail="That producer was merged into another.")
+    body = await _json_body(request)
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Expected a JSON object.")
+
+    name = body.get("name", "")
+    if (error := validate_name(name) if isinstance(name, str) else "Name is required.") is not None:
+        raise HTTPException(status_code=422, detail=error)
+    kind = body.get("kind", "")
+    if (error := validate_kind(kind)) is not None:
+        raise HTTPException(status_code=422, detail=error)
+
+    normalized = normalize_name(name)
+    duplicate = find_duplicate_producer(db, normalized)
+    if duplicate is not None and duplicate.id != producer.id:
+        raise HTTPException(
+            status_code=422,
+            detail="A producer with this name already exists.",
+        )
+
+    producer.name = name.strip()
+    producer.name_norm = normalized
+    producer.kind = kind
+    producer.location = _optional_text(body, "location")
+    producer.notes = _optional_text(body, "notes")
+    producer.updated_at = utcnow_iso()
+    try:
+        db.commit()
+    except IntegrityError:
+        # The rename raced a concurrent create of the same name: the index
+        # refused it (design.md §4). Answer the same refusal the check would
+        # have produced.
+        db.rollback()
+        duplicate = find_duplicate_producer(db, normalized)
+        if duplicate is None or duplicate.id == producer.id:
+            raise  # not a name collision — the generic handler logs it
+        raise HTTPException(
+            status_code=422,
+            detail="A producer with this name already exists.",
+        )
+    return {"id": producer.id, "updated": True}

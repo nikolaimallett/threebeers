@@ -122,12 +122,16 @@ def test_pages_carry_the_offline_banner(client):
 def test_pages_load_the_offline_glue(signed_up_client):
     """The offline outbox glue loads where offline check-ins and deletes
     happen (design.md §6): the timeline shows the queued/stuck surface, the
-    check-in form queues offline submissions."""
+    check-in form queues offline submissions. The sync core and the form
+    wiring are two files; both must load."""
     for path in ("/", "/checkins/new"):
         html = signed_up_client.get(path).text
         assert '<script src="/static/js/offline/idb.js" defer></script>' in html, path
         assert (
             '<script src="/static/js/offline/offline_sync.js" defer></script>' in html
+        ), path
+        assert (
+            '<script src="/static/js/offline/offline_forms.js" defer></script>' in html
         ), path
 
 
@@ -142,6 +146,7 @@ def test_checkin_and_creation_forms_load_the_offline_stack(signed_up_client):
         html = signed_up_client.get(path).text
         assert '<script src="/static/js/offline/catalog.js" defer></script>' in html, path
         assert '<script src="/static/js/offline/offline_sync.js" defer></script>' in html, path
+        assert '<script src="/static/js/offline/offline_forms.js" defer></script>' in html, path
         assert '<script src="/static/vendor/sqlite/sqlite3.js" defer></script>' not in html, path
 
 
@@ -153,6 +158,7 @@ def test_offline_glue_scripts_resolve(client):
         "/static/js/offline/catalog.js",
         "/static/js/offline/catalog.worker.js",
         "/static/js/offline/offline_sync.js",
+        "/static/js/offline/offline_forms.js",
         "/static/js/offline/outbox.js",
     ):
         response = client.get(path)

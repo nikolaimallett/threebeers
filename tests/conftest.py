@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from app.config import get_settings
 from app.main import create_app
 from app.models import Base, Checkin, Drink, Producer, User
-from app.security import hash_password
+from app.security import hash_password, login_throttle
 from app.util import new_id, utcnow_iso
 
 TEST_SECRET = "test-secret-key-0123456789abcdef"
@@ -18,6 +18,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("THREEBEERS_SECRET_KEY", TEST_SECRET)
     monkeypatch.setenv("THREEBEERS_DB_PATH", str(tmp_path / "threebeers.db"))
     get_settings.cache_clear()
+    # The login counters are in-process state: clear them so one test's
+    # misses never block another test's logins.
+    login_throttle.reset_all()
     yield
     get_settings.cache_clear()
 

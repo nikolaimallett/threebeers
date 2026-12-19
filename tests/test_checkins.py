@@ -71,6 +71,22 @@ def test_checkin_form_renders(signed_up_client):
     assert 'step="0.5"' in response.text
     assert 'name="note"' in response.text
     assert 'name="venue"' in response.text
+    # The venue field carries its suggestion typeahead.
+    assert 'id="venue-search"' in response.text
+    assert '<script src="/static/js/venue_picker.js" defer></script>' in response.text
+
+
+def test_checkin_form_rating_slider(signed_up_client):
+    # The rating slider is an enhancement: it ships hidden — the number field
+    # is the field that posts and is the whole story with JS disabled — and a
+    # script reveals and syncs it.
+    response = signed_up_client.get("/checkins/new")
+    assert response.status_code == 200
+    assert 'id="rating-input"' in response.text
+    assert 'id="rating-slider"' in response.text
+    assert 'type="range"' in response.text
+    assert 'aria-label="Rating" hidden>' in response.text  # ships hidden
+    assert '<script src="/static/js/rating_slider.js" defer></script>' in response.text
 
 
 def test_checkin_form_prefills_drink(signed_up_client, drink):
@@ -312,25 +328,36 @@ def test_checkin_create_merged_drink_id(signed_up_client, db, drink, extract_csr
 # --- the drink picker -------------------------------------------------------------------
 
 
-def test_checkin_pick_renders_drinks(client, drink):
-    # Public: the picker serves catalog data, like /search.
+def test_checkin_pick_returns_drink_rows(client, drink):
+    # Public: the picker serves catalog data, like /search. The rows answer
+    # as JSON — the picker merges local and server rows itself.
     response = client.get("/checkins/pick", params={"q": "test"})
     assert response.status_code == 200
-    assert f'data-drink-id="{drink.id}"' in response.text
-    assert "Test Beer — Test Brewery, beer" in response.text
+    assert response.json() == {
+        "drinks": [
+            {
+                "id": drink.id,
+                "name": "Test Beer",
+                "producer_name": "Test Brewery",
+                "category": "beer",
+            }
+        ],
+        "create_url": None,
+    }
 
 
-def test_checkin_pick_no_matches_shows_create_link(client):
+def test_checkin_pick_no_matches_offers_create_handoff(client):
     response = client.get("/checkins/pick", params={"q": "zzz"})
     assert response.status_code == 200
-    assert "No matches." in response.text
-    assert 'href="/drinks/new?name=zzz&amp;return_to=/checkins/new"' in response.text
+    body = response.json()
+    assert body["drinks"] == []
+    assert body["create_url"] == "/drinks/new?name=zzz&return_to=/checkins/new"
 
 
 def test_checkin_pick_empty_query(client):
     response = client.get("/checkins/pick")
     assert response.status_code == 200
-    assert response.text.strip() == ""
+    assert response.json() == {"drinks": [], "create_url": None}
 
 
 def test_checkin_pick_capped(client, db, producer):
@@ -348,7 +375,79 @@ def test_checkin_pick_capped(client, db, producer):
         )
     db.commit()
     response = client.get("/checkins/pick", params={"q": "bulk"})
-    assert response.text.count("data-drink-id") == 10
+    assert len(response.json()["drinks"]) == 10
+
+
+# --- venue suggestions --------------------------------------------------------------------
+
+
+def _tester_id(db):
+    return db.scalar(select(User).where(User.username == "tester")).id
+
+
+def test_checkin_venues_suggest_own_venues(signed_up_client, db, drink, seed_checkin):
+    # Most recently used first; a venue used twice is suggested once, under
+    # its latest use.
+    user_id = _tester_id(db)
+    seed_checkin(drink, user_id=user_id, venue="Home Bar", created_at="2026-01-01T10:00:00Z")
+    seed_checkin(drink, user_id=user_id, venue="Taphouse", created_at="2026-01-02T10:00:00Z")
+    seed_checkin(drink, user_id=user_id, venue="Home Bar", created_at="2026-01-03T10:00:00Z")
+    response = signed_up_client.get("/checkins/venues")
+    assert response.status_code == 200
+    assert response.json()["venues"] == ["Home Bar", "Taphouse"]
+
+
+def test_checkin_venues_filter_by_query(signed_up_client, db, drink, seed_checkin):
+    # A case-insensitive substring of the venue as stored.
+    user_id = _tester_id(db)
+    seed_checkin(drink, user_id=user_id, venue="Home Bar", created_at="2026-01-01T10:00:00Z")
+    seed_checkin(drink, user_id=user_id, venue="Taphouse", created_at="2026-01-02T10:00:00Z")
+    response = signed_up_client.get("/checkins/venues", params={"q": "HOM"})
+    assert response.json()["venues"] == ["Home Bar"]
+
+
+def test_checkin_venues_exclude_other_users(
+    signed_up_client, second_user, db, drink, seed_checkin
+):
+    # Check-ins are self-only: another user's venue is never suggested.
+    second_id = db.scalar(select(User).where(User.username == "second")).id
+    seed_checkin(drink, user_id=second_id, venue="Second's Pub", created_at="2026-01-02T10:00:00Z")
+    seed_checkin(drink, user_id=_tester_id(db), venue="Home Bar", created_at="2026-01-01T10:00:00Z")
+    response = signed_up_client.get("/checkins/venues")
+    assert response.json()["venues"] == ["Home Bar"]
+
+
+def test_checkin_venues_exclude_deleted(signed_up_client, db, drink, seed_checkin):
+    # A tombstoned check-in's venue is not a suggestion.
+    user_id = _tester_id(db)
+    seed_checkin(
+        drink, user_id=user_id, venue="Home Bar",
+        created_at="2026-01-01T10:00:00Z", deleted=1,
+    )
+    seed_checkin(drink, user_id=user_id, venue="Taphouse", created_at="2026-01-02T10:00:00Z")
+    response = signed_up_client.get("/checkins/venues")
+    assert response.json()["venues"] == ["Taphouse"]
+
+
+def test_checkin_venues_require_login(client):
+    response = client.get("/checkins/venues")
+    assert response.status_code == 401
+    # The endpoint answers JSON, so an anonymous caller gets a JSON error,
+    # not the HTML error page.
+    assert response.json()["detail"]
+
+
+def test_checkin_venues_capped(signed_up_client, db, drink, seed_checkin):
+    user_id = _tester_id(db)
+    for index in range(25):
+        seed_checkin(
+            drink,
+            user_id=user_id,
+            venue=f"Venue {index:02d}",
+            created_at=f"2026-01-{index + 1:02d}T10:00:00Z",
+        )
+    response = signed_up_client.get("/checkins/venues")
+    assert len(response.json()["venues"]) == 20
 
 
 # --- check-in detail ---------------------------------------------------------------------
@@ -395,6 +494,13 @@ def test_checkin_detail_deleted_user_placeholder(signed_up_client, drink, seed_c
 
 def test_checkin_detail_404(signed_up_client):
     assert signed_up_client.get("/checkins/nope").status_code == 404
+
+
+def test_checkin_detail_malformed_id_is_404(client):
+    # A malformed id is rejected with a 404 rather than bounced to login: an
+    # id carrying a `#` or `&` would corrupt the post-login redirect target.
+    response = client.get("/checkins/abc%23def", follow_redirects=False)
+    assert response.status_code == 404
 
 
 def test_checkin_detail_tombstone(signed_up_client, drink, seed_checkin):
@@ -463,5 +569,18 @@ def test_checkin_delete_404(signed_up_client, extract_csrf):
     html = signed_up_client.get("/checkins/new").text
     response = signed_up_client.post(
         "/checkins/nope/delete", data={"csrf_token": extract_csrf(html)}
+    )
+    assert response.status_code == 404
+
+
+def test_checkin_delete_malformed_id_is_404(client, extract_csrf):
+    # The delete route bounces to login when the session is gone; a malformed
+    # id is rejected first, since a `#` or `&` in one would corrupt that
+    # bounce-back's redirect target.
+    html = client.get("/login").text
+    response = client.post(
+        "/checkins/abc%23def/delete",
+        data={"csrf_token": extract_csrf(html)},
+        follow_redirects=False,
     )
     assert response.status_code == 404

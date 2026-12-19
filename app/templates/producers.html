@@ -5,6 +5,8 @@
 {% block content %}
 <h1>Producers</h1>
 
+<p><a href="/producers/new">Add a producer</a></p>
+
 {% if producers %}
 <ul class="catalog-list">
   {% for producer in producers %}
@@ -15,6 +17,6 @@
   {% endfor %}
 </ul>
 {% else %}
-<p>No producers yet. <a href="/producers/new">Add a producer</a>.</p>
+<p>No producers yet.</p>
 {% endif %}
 {% endblock %}

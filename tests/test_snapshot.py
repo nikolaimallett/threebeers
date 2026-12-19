@@ -62,6 +62,32 @@ def test_build_snapshot_carries_tags(db, producer, drink, tmp_path):
     assert _snapshot_rows(dest, "SELECT name FROM tags") == [("Semisweet",)]
 
 
+def test_build_snapshot_carries_drink_tags(db, producer, drink, tmp_path):
+    # The drink <-> tag join ships with the snapshot, so a tag edit propagates
+    # to the local catalog (design.md §6).
+    tag = Tag(
+        id=new_id(),
+        name="Semisweet",
+        name_norm="semisweet",
+        created_by="seed",
+        created_at=utcnow_iso(),
+    )
+    db.add(tag)
+    db.flush()
+    drink.tags.append(tag)
+    db.commit()
+    dest = tmp_path / "catalog.db"
+    build_snapshot(db, dest)
+
+    rows = _snapshot_rows(
+        dest,
+        "SELECT t.name FROM drink_tags dt JOIN tags t ON t.id = dt.tag_id"
+        " WHERE dt.drink_id = ?",
+        (drink.id,),
+    )
+    assert rows == [("Semisweet",)]
+
+
 def test_build_snapshot_empty_catalog(db, tmp_path):
     dest = tmp_path / "catalog.db"
     watermark = build_snapshot(db, dest)
@@ -126,6 +152,16 @@ def test_current_watermark_is_the_newest_created_at(db, producer):
             created_at=later,
         )
     )
+    db.commit()
+    assert current_watermark(db) == later
+
+
+def test_current_watermark_sees_an_edit(db, producer, drink):
+    # An edit stamps updated_at with no row created; the watermark reads it, so
+    # the snapshot still rebuilds (design.md §4: the watermark is the newest
+    # created_at/updated_at).
+    later = "2999-01-01T00:00:00.000000+00:00"
+    drink.updated_at = later
     db.commit()
     assert current_watermark(db) == later
 

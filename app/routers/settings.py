@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.security import (
     SESSION_COOKIE_NAME,
+    csrf_binding,
     destroy_other_sessions,
     get_current_user,
     hash_password,
@@ -49,7 +50,7 @@ def update_profile(
     display_name: str = Form(""),
     csrf_token: str = Form(""),
 ):
-    if not verify_csrf_token(csrf_token):
+    if not verify_csrf_token(csrf_token, csrf_binding(request)):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
     user = get_current_user(request, db)
@@ -81,7 +82,7 @@ def change_password(
     new_password: str = Form(""),
     csrf_token: str = Form(""),
 ):
-    if not verify_csrf_token(csrf_token):
+    if not verify_csrf_token(csrf_token, csrf_binding(request)):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
     user = get_current_user(request, db)

@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import func, select
 
 from app.models import Session, User
-from app.security import issue_csrf_token
+from app.security import LOGIN_MAX_FAILURES, issue_csrf_token
 
 
 def _error_text(html: str) -> str | None:
@@ -60,6 +60,53 @@ def test_login_unknown_user_gets_identical_error(client, db, existing_user, log_
     assert db.scalar(select(func.count()).select_from(Session)) == 0
 
 
+def test_login_throttles_repeated_misses(client, db, existing_user, log_in):
+    # The misses stack up to the limit, each still answered with the plain
+    # invalid-credentials error.
+    for _ in range(LOGIN_MAX_FAILURES):
+        response = log_in("tester", "wrongpass")
+        assert response.status_code == 200
+        assert "Invalid username or password." in response.text
+    # The username is blocked: the right password no longer answers it, and
+    # no session is issued.
+    response = log_in("tester", "password123")
+    assert response.status_code == 200
+    assert "Too many attempts. Try again later." in response.text
+    assert db.scalar(select(func.count()).select_from(Session)) == 0
+
+
+def test_login_throttle_does_not_reveal_which_usernames_exist(client, db, existing_user, log_in):
+    # A blocked unknown username answers the same as a blocked real one: the
+    # counters run for every username, existing or not.
+    for _ in range(LOGIN_MAX_FAILURES):
+        log_in("nobody", "wrongpass")
+    blocked_unknown = log_in("nobody", "password123")
+    for _ in range(LOGIN_MAX_FAILURES):
+        log_in("tester", "wrongpass")
+    blocked_known = log_in("tester", "password123")
+    assert _error_text(blocked_unknown.text) == _error_text(blocked_known.text)
+    assert _error_text(blocked_known.text) == "Too many attempts. Try again later."
+
+
+def test_login_success_clears_the_counter(client, db, existing_user, log_in, extract_csrf):
+    # A miss below the limit does not block; a success wipes the counter, so
+    # the next miss starts a fresh window.
+    for _ in range(LOGIN_MAX_FAILURES - 1):
+        log_in("tester", "wrongpass")
+    response = log_in("tester", "password123")
+    assert response.status_code == 303
+
+    # Log out, so the next submissions are misses again, not a logged-in
+    # redirect.
+    html = client.get("/").text
+    client.post("/logout", data={"csrf_token": extract_csrf(html)}, follow_redirects=False)
+
+    for _ in range(LOGIN_MAX_FAILURES - 1):
+        log_in("tester", "wrongpass")
+    response = log_in("tester", "password123")
+    assert response.status_code == 303  # the success reset cleared the miss
+
+
 def test_login_csrf_failures(client, existing_user):
     for token in (None, "", "garbage"):
         data = {"username": "tester", "password": "password123"}
@@ -109,7 +156,7 @@ def test_login_post_when_logged_in_creates_nothing(signed_up_client, db):
             "username": "another",
             "password": "password123",
             "next": "",
-            "csrf_token": issue_csrf_token(),
+            "csrf_token": issue_csrf_token(signed_up_client.cookies.get("threebeers_session")),
         },
         follow_redirects=False,
     )

@@ -15,6 +15,11 @@ Recorded decisions:
   pages browse.
 - The category filter applies to drinks only (producers have no category);
   an unknown category is ignored, not an error.
+- The tag filter (a normalized tag name) narrows the drink results to drinks
+  carrying the tag, drinks only too. A name that matches no tag narrows them
+  to nothing: the category is an enum and an unknown value is a client bug,
+  but a tag is typed text, and dropping it silently would show the
+  unfiltered set under a filter the user asked for.
 """
 
 import re
@@ -56,17 +61,22 @@ class SearchResults:
     queried: bool  # False when the query was empty: don't search, show a prompt
 
 
-def search_catalog(db: Session, query: str, category: str | None = None) -> SearchResults:
+def search_catalog(
+    db: Session, query: str, category: str | None = None, tag: str | None = None
+) -> SearchResults:
     """Search drinks and producers. Returns drinks + producers, or an empty
-    result with queried=False when the query has no searchable content."""
+    result with queried=False when the query has no searchable content.
+
+    `tag` is a normalized tag name (the caller resolves the raw value); it
+    narrows the drink results to drinks carrying the tag."""
     normalized = normalize_name(query)
     if not normalized:
         return SearchResults(drinks=[], producers=[], queried=False)
     if category not in CATEGORIES:
         category = None
     if _fts_ready(db):
-        return _search_fts(db, query, category)
-    return _search_like(db, normalized, category)
+        return _search_fts(db, query, category, tag)
+    return _search_like(db, normalized, category, tag)
 
 
 def _fts_ready(db: Session) -> bool:
@@ -81,7 +91,7 @@ def _fts_ready(db: Session) -> bool:
     return True
 
 
-def _search_fts(db: Session, query: str, category: str | None) -> SearchResults:
+def _search_fts(db: Session, query: str, category: str | None, tag: str | None) -> SearchResults:
     tokens = [token for token in (_FTS_UNSAFE.sub("", part) for part in query.split()) if token]
     if not tokens:
         return SearchResults(drinks=[], producers=[], queried=False)
@@ -92,6 +102,13 @@ def _search_fts(db: Session, query: str, category: str | None) -> SearchResults:
     if category:
         category_clause = "AND d.category = :category"
         params["category"] = category
+    tag_clause = ""
+    if tag:
+        tag_clause = """
+               AND EXISTS (SELECT 1 FROM drink_tags dt
+                           JOIN tags t ON t.id = dt.tag_id
+                           WHERE dt.drink_id = d.id AND t.name_norm = :tag)"""
+        params["tag"] = tag
     drink_rows = db.execute(
         text(
             f"""
@@ -103,6 +120,7 @@ def _search_fts(db: Session, query: str, category: str | None) -> SearchResults:
               AND d.active = 1
               AND d.merged_into IS NULL
               {category_clause}
+              {tag_clause}
             ORDER BY bm25(drinks_fts)
             LIMIT :limit
             """
@@ -130,13 +148,22 @@ def _search_fts(db: Session, query: str, category: str | None) -> SearchResults:
     )
 
 
-def _search_like(db: Session, normalized: str, category: str | None) -> SearchResults:
-    pattern = "%" + _escape_like(normalized) + "%"
+def _search_like(
+    db: Session, normalized: str, category: str | None, tag: str | None
+) -> SearchResults:
+    pattern = "%" + escape_like(normalized) + "%"
     params: dict = {"pattern": pattern, "limit": RESULT_LIMIT}
     category_clause = ""
     if category:
         category_clause = "AND d.category = :category"
         params["category"] = category
+    tag_clause = ""
+    if tag:
+        tag_clause = """
+               AND EXISTS (SELECT 1 FROM drink_tags dt
+                           JOIN tags t ON t.id = dt.tag_id
+                           WHERE dt.drink_id = d.id AND t.name_norm = :tag)"""
+        params["tag"] = tag
     drink_rows = db.execute(
         text(
             f"""
@@ -148,6 +175,7 @@ def _search_like(db: Session, normalized: str, category: str | None) -> SearchRe
               AND (d.name_norm LIKE :pattern ESCAPE '\\'
                    OR p.name_norm LIKE :pattern ESCAPE '\\')
               {category_clause}
+              {tag_clause}
             ORDER BY d.name
             LIMIT :limit
             """
@@ -174,7 +202,7 @@ def _search_like(db: Session, normalized: str, category: str | None) -> SearchRe
     )
 
 
-def _escape_like(value: str) -> str:
+def escape_like(value: str) -> str:
     """Escape the LIKE wildcards so a literal query matches literally."""
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
@@ -186,7 +214,7 @@ def search_tags(db: Session, query: str) -> list[Tag]:
     normalized = normalize_name(query)
     if not normalized:
         return []
-    pattern = "%" + _escape_like(normalized) + "%"
+    pattern = "%" + escape_like(normalized) + "%"
     return list(
         db.scalars(
             select(Tag)

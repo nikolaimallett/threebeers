@@ -3,7 +3,7 @@
    Bump VERSION whenever the shell changes; activate moves the visited pages
    into the new cache before purging older ones. */
 
-const VERSION = "23";
+const VERSION = "27";
 const SHELL = `shell-${VERSION}`;
 const OFFLINE_PAGE = "/static/offline.html";
 
@@ -19,7 +19,10 @@ const OFFLINE_PAGE = "/static/offline.html";
 const PRECACHE = [
   "/manifest.webmanifest",
   "/static/css/app.css",
+  "/static/js/picker.js",
   "/static/js/checkin_picker.js",
+  "/static/js/venue_picker.js",
+  "/static/js/rating_slider.js",
   "/static/js/producer_picker.js",
   "/static/js/tag_picker.js",
   "/static/js/pwa.js",
@@ -27,6 +30,7 @@ const PRECACHE = [
   "/static/js/offline/catalog.js",
   "/static/js/offline/catalog.worker.js?sqlite3.dir=/static/vendor/sqlite/",
   "/static/js/offline/offline_sync.js",
+  "/static/js/offline/offline_forms.js",
   "/static/js/offline/outbox.js",
   "/static/vendor/htmx.min.js",
   "/static/vendor/sqlite/sqlite3.js",

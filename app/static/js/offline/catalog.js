@@ -151,8 +151,11 @@
     return readMeta()
       .then(function (meta) {
         return request("usable").then(function (msg) {
-          if (!meta || !msg.usable) {
-            // First run, or the local catalog is missing/corrupt: full download.
+          if (!meta || !meta.watermark || !msg.usable) {
+            // First run, a missing/corrupt local catalog, or an empty-catalog
+            // snapshot: full download. The empty watermark cannot feed the
+            // delta endpoint (`since` is required), so the first rows after an
+            // empty catalog arrive by download, not by delta.
             return downloadFullSnapshot();
           }
           return fetchSnapshot(meta.etag).then(function (response) {

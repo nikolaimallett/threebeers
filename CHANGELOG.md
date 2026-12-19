@@ -2,6 +2,45 @@
 
 Release notes for threebeers, newest first.
 
+## 0.5.0 (2026-12-18)
+
+The catalog-you-shape release: drinks and producers get edited, the catalog
+gets sliced by tag, and the check-in form gets a slider — behind a write
+surface that got harder to guess.
+
+**What you can do**
+
+- Edit drinks and producers. The catalog was creation-only; the edit form
+  opens pre-filled, a rename re-runs the dedupe check, and a drink can move
+  to another producer — the check runs against the producer it is moving to.
+  Edits propagate to other devices: the watermark moves and the changes delta
+  carries them.
+- Slice the catalog and timeline by tag. The 0.4.0 tags cut created, attached,
+  and displayed; filtering was the missing piece. A name that matches no tag
+  shows the empty list, not the full one.
+- A tags page: every tag with its count of live drinks, most-used first.
+- The check-in form suggests venues — the places you have logged before, your
+  own only, most recent first. Any name is still accepted; the suggestions
+  need the server, and offline the field works as plain text.
+- The rating gets a slider beside the number field. The field stays the one
+  that posts (empty = no rating); the slider appears only with JS.
+- The Drinks and Producers indexes always offer creation — the link used to
+  live only in the empty state.
+
+**For operators**
+
+- Migrations 0007 and 0008: `updated_at` on drinks and producers (the edit
+  watermark), and unique indexes backing the catalog dedupe. Docker instances
+  get them on startup; native instances run `alembic upgrade head`.
+- Logins are throttled: five misses in a fifteen-minute window block a
+  username — in-process counters, so a restart clears them, which only
+  loosens the throttle. Every username misses alike, existing or not, so the
+  answer reveals nothing about which exist. No new settings.
+- The write surface is harder to guess: CSRF tokens stay bound to their
+  session (and, for the anonymous forms, to their visitor), idempotent ids are
+  scoped to their owner, numeric coercion catches overflow and refuses future
+  timestamps, and blank API notes and venues store as null.
+
 ## 0.4.0 (2026-12-16)
 
 The catalog release: drinks carry your own tags, the producer field gets a

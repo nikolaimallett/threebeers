@@ -108,12 +108,18 @@ producers (                             -- brewery, winery, distillery, meadery,
   created_by TEXT NOT NULL,              -- no FK on purpose: catalog rows survive
                                          -- account deletion (the id dangles; §5)
   created_at TEXT NOT NULL,
+  updated_at TEXT,                       -- stamped on create, bumped on edit;
+                                         -- the watermark + changes delta read it
   merged_into TEXT REFERENCES producers(id),
   -- M5 provenance (additive; deferrable without rewriting the model):
   barcode TEXT,
   source TEXT,
   external_id TEXT
 )
+-- Uniqueness intent: one live producer per name_norm, deduped
+-- case-insensitively in application code — the same intent drinks carry —
+-- backed by a partial unique index (WHERE merged_into IS NULL) so merging
+-- stays possible.
 
 drinks (
   id TEXT PRIMARY KEY,
@@ -131,6 +137,8 @@ drinks (
   created_by TEXT NOT NULL,              -- no FK on purpose: catalog rows survive
                                          -- account deletion (the id dangles; §5)
   created_at TEXT NOT NULL,
+  updated_at TEXT,                       -- stamped on create, bumped on edit;
+                                         -- the watermark + changes delta read it
   merged_into TEXT REFERENCES drinks(id),
   active INTEGER NOT NULL DEFAULT 1,    -- 0 = hidden/merged
   -- M5 provenance (additive):
@@ -139,10 +147,12 @@ drinks (
   external_id TEXT
 )
 -- Uniqueness intent: one active drink per (producer_id, name_norm).
--- Enforced in application code with a dedupe check on create, not a DB
--- constraint (merging makes hard constraints awkward). The dedupe check is
--- centralized in ONE routine that create/merge/sync/import all call, so a
--- barcode criterion can be added later (M5) as a one-place change.
+-- Enforced in application code with a dedupe check on create, backed by a
+-- partial unique index (WHERE active = 1) so a race between two concurrent
+-- creates cannot land a duplicate — merged and inactive rows stay out of the
+-- index, so merging stays possible. The dedupe check is centralized in ONE
+-- routine that create/merge/sync/import all call, so a barcode criterion can
+-- be added later (M5) as a one-place change.
 
 checkins (
   id TEXT PRIMARY KEY,                  -- client-generated UUIDv7
@@ -173,9 +183,9 @@ tags (
   created_at TEXT NOT NULL
 )
 -- Uniqueness intent: one tag per name_norm, deduped case-insensitively in
--- application code — the same intent producers carry. Tags attach to drinks
--- only; producers and check-ins are not tagged. The catalog is shared, so
--- tags are global, not per-user.
+-- application code and backed by a unique index — the same intent producers
+-- carry. Tags attach to drinks only; producers and check-ins are not tagged.
+-- The catalog is shared, so tags are global, not per-user.
 
 drink_tags (
   drink_id TEXT NOT NULL REFERENCES drinks(id),
@@ -213,26 +223,34 @@ account.**
 - `GET /drinks`, `GET /drinks/{ref}`, `GET /producers`, `GET /producers/{ref}` — catalog pages.
   `{ref}` is the row id or the name slug ("miller-high-life"); an ambiguous drink slug — two
   producers, one drink name — redirects to the search page. `GET /producers/{slug}/{drink-slug}`
-  is a drink under its producer, same page.
-- `GET /search?q=&category=` — server-side search (FTS5 over drinks/producers with a normalized-
+  is a drink under its producer, same page. `GET /drinks?tag=` narrows the list to drinks
+  carrying the tag; a name that matches no tag shows the empty list, not the full one.
+- `GET /search?q=&category=&tag=` — server-side search (FTS5 over drinks/producers with a normalized-
   substring LIKE fallback; HTMX partial results); returns drinks + producers. Each typed FTS token
   is a prefix query ("mill" finds "Miller Lite"), so partial names work. The category filter
-  applies to drinks only (producers have no category). The FTS5 indexes (`drinks_fts`,
+  applies to drinks only (producers have no category); the tag filter narrows the drink results to
+  drinks carrying the tag — drinks only too, and a name that matches no tag narrows them to
+  nothing, where an unknown category is ignored. The FTS5 indexes (`drinks_fts`,
   `producers_fts`) are derived objects kept in sync by triggers and rebuildable from the core
   tables; the migration skips them when the SQLite build lacks FTS5, and search then runs on the
   LIKE fallback. Results are capped at 100 per section.
 - `GET /checkins/pick?q=` — drink-picker results for the check-in form: the same search engine,
-  drinks only, as a fragment (capped at 10).
+  drinks only, as JSON (capped at 10), plus the drink-creation handoff URL when nothing matched.
+  The picker merges the local and server rows itself, local winning on id (design.md §6).
 - `GET /producers/pick?q=` — producer-picker results for the drink form: the same search engine,
-  producers only, as a fragment (capped at 10).
+  producers only, as JSON (capped at 10); the picker merges the rows itself, local winning on id.
 - `GET /tags/pick?q=` — tag suggestions for the drink form's tags field: existing tags whose
-  names contain the query, as a fragment (capped at 10).
+  names contain the query, as JSON (capped at 10); the picker merges the rows itself, one entry
+  per name.
+- `GET /tags` — the tags page: every tag with its count of live drinks, most-used first; each tag
+  links to the tag-filtered drinks index.
 - `GET /manifest.webmanifest` — the PWA manifest (§8), served from the root so its install
   scope stays `/` (the manifest file itself lives in `app/static/`).
 
 **Session-authenticated:**
 
-- `GET /` — timeline. M1: self-only; M4: widened to followed users + self.
+- `GET /` — timeline; `?tag=` narrows it to check-ins whose drink carries the tag (a name that
+  matches no tag shows the empty feed). M1: self-only; M4: widened to followed users + self.
 - `GET /u/{username}` — profile with check-in history (login required).
 - `GET /checkins/{id}` — check-in detail (M1).
 - `POST /checkins/{id}/delete` — soft delete (tombstone), owner only (M1).
@@ -240,10 +258,22 @@ account.**
 - `GET /settings` — account settings (M1): edit display name, change password
   (`POST /settings/profile`, `POST /settings/password`).
 - `GET /checkins/new` — check-in form (M1): drink picker with JS, plain text
-  input without; `POST /checkins/new` submits it (HTML; works with JS
-  disabled). The PWA's offline batch path is `POST /api/checkins`.
+  input without; the rating is a number field, with a slider that fills it
+  appearing beside it when JS is on; `POST /checkins/new` submits it (HTML;
+  works with JS disabled). The PWA's offline batch path is `POST /api/checkins`.
+- `GET /checkins/venues?q=` — venue suggestions for the check-in form: the
+  requester's own past venues containing the query, most recently used first,
+  as JSON (capped at 20). Check-ins are self-only, so the list never carries
+  another user's venues; anonymous is `401`. A venue is free text, not a row —
+  the list suggests, the field still accepts any name.
 - `GET /producers/new`, `GET /drinks/new` — creation form pages (M1).
 - `POST /drinks/new`, `POST /producers/new` — create drink / producer.
+- `GET /drinks/{id}/edit`, `GET /producers/{id}/edit` — edit form pages, pre-filled with the
+  row's values. The drink's producer is editable — the form carries it, pre-filled with the
+  row's.
+- `POST /drinks/{id}/edit`, `POST /producers/{id}/edit` — apply the edit. A rename re-runs the
+  dedupe check excluding the row itself; moving a drink re-runs it scoped to the target producer
+  (one active drink per producer + name); a merged row is refused (`409`).
 - `POST /u/{username}/follow`, `POST /u/{username}/unfollow` — follow / unfollow (M4); follower and
   following lists are login-only.
 - `GET /import/untappd`, `POST /import/untappd` — Untappd import (M4): instructions + upload, then a
@@ -264,36 +294,52 @@ account.**
 Every endpoint requires a logged-in session and answers JSON `401` otherwise. State-changing
 endpoints also verify a CSRF token carried in an `X-CSRF-Token` header — the client reads the token
 the page already renders and echoes it back; missing or invalid is `400`. All writes are idempotent
-on client-generated ids: re-posting an existing id is an accepted no-op, so a flush that retries
-after a dropped connection never duplicates.
+on client-generated ids: re-posting an id you own is an accepted no-op, so a flush that retries
+after a dropped connection never duplicates. An id owned by someone else is refused instead —
+accepting it would settle the poster's record as sent while nothing of theirs is stored
+(check-ins report it per item; drink/producer creates answer `409`).
 
 - `GET /api/snapshot` — full catalog snapshot as a prebuilt SQLite database file, generated on demand
-  and cached to the volume (`snapshot/catalog.db`). Schema: `drinks`, `producers`, and `tags` tables
-  with live rows only — merged rows are excluded and any reference to one resolves to the surviving
-  row (drinks: `active = 1`; producers have no `active` column, so live = `merged_into IS NULL`; tags
-  have neither, so every row is live) — plus FTS5
+  and cached to the volume (`snapshot/catalog.db`). Schema: `drinks`, `producers`, `tags`, and
+  `drink_tags` tables with live rows only — merged rows are excluded and any reference to one
+  resolves to the surviving row (drinks: `active = 1`; producers have no `active` column, so live =
+  `merged_into IS NULL`; tags have neither, so every row is live; `drink_tags` ships only for live
+  drinks) — plus FTS5
   virtual tables over (drink name, producer name, style) and (producer name), and a `meta` table. The
   FTS tables are omitted when this SQLite build lacks FTS5 and the client falls back to the LIKE
-  search. Served with `ETag` (the watermark); `If-None-Match` returns `304`. A snapshot whose
-  watermark trails the database's newest `created_at` is stale and rebuilt on request, and so is one
-  carrying an older schema version (a snapshot cached by an earlier release). Target < 10 MB
-  gzipped for 100k drinks.
-- `GET /api/changes?since=<iso8601>` — JSON delta of rows created since `since`:
+  search. Served with `ETag` (the file's watermark); `If-None-Match` returns `304`. The ETag may
+  trail the database's newest `created_at`/`updated_at` — a `304` means the file has not moved, and
+  the client closes the gap with `/api/changes`. The file is rebuilt when it is missing or
+  unreadable, when it carries an older schema version (an old-schema file never `304`s, so the
+  client always lands on the new shape), or on a request without `If-None-Match` — a full download
+  always gets the current catalog. Target < 10 MB gzipped for 100k drinks.
+- `GET /api/changes?since=<iso8601>` — JSON delta of rows created or edited since `since`:
   `{ "watermark": ..., "drinks": [...], "producers": [...] }`, each entry carrying an
-  `op: "upsert"`. The client applies these to its local SQLite copy (upserts by id). The
-  `merged`/`tombstone` ops arrive with the M4 merge tool; in 0.3.0 only `upsert` is reachable.
+  `op: "upsert"`. An edit stamps `updated_at`, so it rides the delta too; drink entries carry
+  `tags` (a list of `{id, name}`) so a tag edit propagates as well. The client applies these to
+  its local SQLite copy (upserts by id). Only live rows ride the delta — merged and hidden rows
+  stay out, the same rule the snapshot carries, so a delta never resurrects a replaced row. The
+  `merged`/`tombstone` ops arrive with the M4 merge tool; only `upsert` is reachable today.
   `since` is required — missing or not ISO 8601 is `400`.
 - `POST /api/checkins` — accepts a batch:
   `{ "checkins": [ {id, drink_id, rating, note, venue, created_at} ] }`. `rating` is
   a 0–5 float in 0.5 increments; the server stores it doubled as an integer half-step. `created_at`
-  is optional (defaults to now). Response:
+  is optional (defaults to now); a timestamp more than five minutes in the future is refused — it
+  is the device's clock at logging time, and a wrong-year clock must not stick rows at the top of
+  the timeline. Response:
   `{ "accepted": [ids], "rejected": [ {id, error} ] }` — each item is validated on its own, so a bad
   item never blocks a good one.
 - `POST /api/drinks`, `POST /api/producers` — same idempotent contract as check-ins (client-generated
-  ids), used when offline-created rows flush. A drink body may carry `tags`: a list of names,
+  ids), and the same optional `created_at` with its future bound; used when offline-created rows
+  flush. A drink body may carry `tags`: a list of names,
   resolved to tag rows on create — a name that matches nothing becomes a new tag, deduped
   case-insensitively. A name that duplicates an existing row under a different id is refused
   (`422`); the client surfaces the item as stuck rather than dropping it.
+- `POST /api/drinks/{id}`, `POST /api/producers/{id}` — apply an edit flushed from the outbox
+  (design.md §6): the row is addressed by its id, and re-posting the same edit lands the same row.
+  A rename re-runs the dedupe check excluding that row; a drink edit may carry `producer_id`,
+  moving the row — the dedupe check then runs against the target producer; a merged row is
+  refused (`409`); a missing row is `404`.
 - `DELETE /api/checkins/{id}` — soft delete (sets tombstone), also queued in the outbox when offline;
   represented in batches as `{id, deleted: true}`. Owner-only; idempotent.
 - `GET /api/barcode/{code}` — M5: server-side proxy that queries the external source, caches, and
@@ -328,7 +374,8 @@ after a dropped connection never duplicates.
 ### Client storage (IndexedDB via the `idb` library; SQLite-WASM uses its own OPFS-backed database
 file, not IndexedDB)
 
-- `catalog.db` — SQLite-WASM database in OPFS: `drinks`, `producers`, `tags`, FTS5 index. The OPFS VFS
+- `catalog.db` — SQLite-WASM database in OPFS: `drinks`, `producers`, `tags`, `drink_tags`, FTS5
+  index. The OPFS VFS
   refuses to install on the main thread, so the engine runs in a dedicated Web Worker
   (`catalog.worker.js`); the main-thread `catalog.js` orchestrates the refresh and proxies every
   SQLite operation over postMessage (search/inserts are asynchronous, `isReady()` is not). The VFS
@@ -338,12 +385,14 @@ file, not IndexedDB)
   FTS5 queries against the local copy, with a category filter. The snapshot holds live rows only, so
   its tables carry no active/merged or normalized-name columns; the LIKE fallback (used only if FTS
   fails to initialize) is therefore a plain case-insensitive substring of the name.
-- `outbox` — queued check-ins, deletes, and offline-created drinks/producers:
-  `{ id, op: 'checkin'|'delete'|'drink'|'producer', payload, created_at, status: 'pending'|'sent'|'stuck', last_error }`
+- `outbox` — queued check-ins, deletes, offline-created drinks/producers, and edits to them:
+  `{ id, op: 'checkin'|'delete'|'drink'|'producer'|'drink_update'|'producer_update', payload, created_at, status: 'pending'|'sent'|'stuck', last_error }`
   (IndexedDB). An offline-created drink or producer flushes through `POST /api/drinks` /
-  `POST /api/producers` on its client-generated id before any check-in that points at it. A drink's
-  payload may carry `tags` (names); the server resolves them on flush — there is no drink-edit
-  flow, so tags only ride the creation record.
+  `POST /api/producers` on its client-generated id before any check-in that points at it. An edit
+  flushes through `POST /api/drinks/{id}` / `POST /api/producers/{id}`, and the queue is walked
+  oldest-first, so a create always lands before an edit of it. A drink's payload may carry `tags`
+  (names); the server resolves them on flush — the creation record and the edit record both carry
+  them.
 - `meta` — snapshot watermark + ETag (IndexedDB).
 
 ### Client behavior
@@ -358,8 +407,9 @@ file, not IndexedDB)
   the insert is best-effort. The later sync reconciles by the same client-generated id (an upsert,
   no conflict).
 - Snapshot refresh: on app load when online, `GET /api/snapshot` with `If-None-Match`; on 304, then
-  `GET /api/changes?since=<watermark>` and apply deltas to the local DB. On first run or corruption:
-  full snapshot download. Re-download the full snapshot only on integrity failure, not on every
+  `GET /api/changes?since=<watermark>` and apply deltas to the local DB. On first run, on corruption,
+  or when the stored watermark is empty (an empty-catalog snapshot cannot feed the delta): full
+  snapshot download. Re-download the full snapshot only on integrity failure, not on every
   mismatch.
 - Storage: request persistence via `navigator.storage.persist()` after first install (OPFS files are
   not subject to the 7-day eviction rule for installed PWAs; this protects the non-installed case).
@@ -384,15 +434,22 @@ Single Dockerfile (python:3.12-slim base):
 - Volume mount: `/data` containing `threebeers.db` and `snapshot/` (generated snapshot cache).
 - Config via env:
   - `THREEBEERS_SECRET_KEY` — signing key for session cookies and CSRF tokens. CSRF tokens are
-    stateless HMAC-SHA256 signatures over random nonces, rendered as hidden form fields and verified
-    on every state-changing request. Keep the key stable across restarts: rotating it invalidates
+    stateless HMAC-SHA256 signatures over the binding and a random nonce, rendered as hidden form
+    fields and verified on every state-changing request. Each token is bound to the session that
+    asked for it — the anonymous login and signup forms are bound to a per-visitor random cookie
+    (`threebeers_csrf`, set when the form renders) instead of to nothing: a token harvested under
+    one login does not verify on another, and one harvested from an anonymous form cannot force a
+    login or signup on another visitor. Keep the key stable across restarts: rotating it invalidates
     every outstanding token, including the ones in pages the client has cached — writes from those
     pages answer 400 until the pages are refreshed.
   - `THREEBEERS_DB_PATH` (optional) — SQLite file path; defaults to `./data/threebeers.db` (the Docker
     compose file sets `/data/threebeers.db`).
   - `THREEBEERS_ADMIN_USER` (optional) — bootstraps the first admin by setting `is_admin`: on
     startup an existing user with that username is made admin, and a signup with that username is
-    admin from the start. Additive and idempotent — it never demotes.
+    admin from the start. Additive and idempotent — it never demotes. While signup is open the name
+    is first-come-first-served: whoever signs up with it first becomes admin, so claim it before
+    opening signup, or close signup until you have. The server warns at startup while the name is
+    unclaimed and signup is open.
   - `THREEBEERS_BASE_URL` — the instance's public base URL, used to build absolute links
     and to decide the session cookie `Secure` flag. Instances behind a TLS-terminating
     reverse proxy (Caddy, NGINX) must set it to the public https URL: the proxy forwards
@@ -440,6 +497,14 @@ creation (sync reconciles by id).
 follows (online-only; follower/following lists login-only) · feed (widen timeline to followed users +
 self) · merge admin tool (auto-listed worklist, detected duplicates only) · Untappd import (JSON +
 CSV).
+
+> The merge tool owes the snapshot its watermark: a merge sets `merged_into`
+> and touches no timestamp, while the watermark reads `created_at`/`updated_at`
+> — unless the merge stamps one (or the watermark query accounts for merged
+> rows), the snapshot is not rebuilt and the offline catalog keeps the replaced
+> row until some other write moves the watermark. The delta owes the matching
+> `merged` op that takes the row back out of the local copy; only `upsert` is
+> reachable today (§5).
 
 **M5 — Barcode + external sources**
 barcode scanning (vendored JS lib) · external-source proxy (Open Food Facts / TTB COLA / OpenBeerDB —

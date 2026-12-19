@@ -10,10 +10,14 @@ from app.db import get_db
 from app.models import User
 from app.security import (
     SESSION_COOKIE_NAME,
+    anonymous_csrf_binding,
     create_session,
+    csrf_binding,
     destroy_session,
     get_current_user,
     hash_password,
+    login_throttle,
+    set_anonymous_csrf_cookie,
     set_session_cookie,
     verify_csrf_token,
     verify_password,
@@ -34,6 +38,10 @@ router = APIRouter()
 _DUMMY_HASH = hash_password("timing-equalizer-not-a-real-password")
 
 _INVALID_CREDENTIALS = "Invalid username or password."
+# The throttle's answer (security.py: login throttling). It names the misses,
+# not the account: every username — existing or not — misses alike, so the
+# message reveals nothing about which usernames exist.
+_TOO_MANY_ATTEMPTS = "Too many attempts. Try again later."
 
 
 def _safe_next(raw: str | None) -> str:
@@ -80,7 +88,13 @@ def signup_form(request: Request, db: Session = Depends(get_db)):
         return request.app.state.templates.TemplateResponse(
             request, "signup_closed.html", status_code=200
         )
-    return _render_signup(request)
+    # The form's token is bound to this visitor's anonymous binding — the
+    # cookie is handed over with the rendered form.
+    binding, hand_out = anonymous_csrf_binding(request)
+    response = _render_signup(request)
+    if hand_out:
+        set_anonymous_csrf_cookie(response, binding, secure=settings.secure_cookies)
+    return response
 
 
 @router.post("/signup")
@@ -92,7 +106,7 @@ def signup_submit(
     display_name: str = Form(""),
     csrf_token: str = Form(""),
 ):
-    if not verify_csrf_token(csrf_token):
+    if not verify_csrf_token(csrf_token, csrf_binding(request)):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
     settings = request.app.state.settings
@@ -151,11 +165,19 @@ def signup_submit(
 def login_form(request: Request, db: Session = Depends(get_db)):
     if get_current_user(request, db) is not None:
         return RedirectResponse("/", status_code=303)
-    return request.app.state.templates.TemplateResponse(
+    # The form's token is bound to this visitor's anonymous binding — the
+    # cookie is handed over with the rendered form.
+    binding, hand_out = anonymous_csrf_binding(request)
+    response = request.app.state.templates.TemplateResponse(
         request,
         "login.html",
         {"next": _safe_next(request.query_params.get("next"))},
     )
+    if hand_out:
+        set_anonymous_csrf_cookie(
+            response, binding, secure=request.app.state.settings.secure_cookies
+        )
+    return response
 
 
 @router.post("/login")
@@ -167,7 +189,7 @@ def login_submit(
     next: str = Form(""),
     csrf_token: str = Form(""),
 ):
-    if not verify_csrf_token(csrf_token):
+    if not verify_csrf_token(csrf_token, csrf_binding(request)):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
     settings = request.app.state.settings
@@ -176,6 +198,16 @@ def login_submit(
 
     target = _safe_next(next)
     normalized = normalize_username(username)
+
+    # The throttle answers before any password work: a blocked username waits
+    # out the window whether or not the password is right.
+    if normalized and login_throttle.blocked(normalized):
+        return request.app.state.templates.TemplateResponse(
+            request,
+            "login.html",
+            {"next": target, "username": username, "error": _TOO_MANY_ATTEMPTS},
+        )
+
     user = db.scalar(select(User).where(User.username == normalized)) if normalized else None
     if user is None:
         verify_password(password, _DUMMY_HASH)  # equalize timing
@@ -184,11 +216,17 @@ def login_submit(
         authenticated = verify_password(password, user.password_hash)
 
     if not authenticated:
+        if normalized:
+            login_throttle.record_failure(normalized)
         return request.app.state.templates.TemplateResponse(
             request,
             "login.html",
             {"next": target, "username": username, "error": _INVALID_CREDENTIALS},
         )
+
+    # A success clears the counter (the username is necessarily non-empty:
+    # the row was found by it).
+    login_throttle.reset(normalized)
 
     # Session-fixation protection: destroy any old session, issue a fresh one.
     old_session_id = request.cookies.get(SESSION_COOKIE_NAME)
@@ -204,7 +242,7 @@ def login_submit(
 
 @router.post("/logout")
 def logout_submit(request: Request, db: Session = Depends(get_db), csrf_token: str = Form("")):
-    if not verify_csrf_token(csrf_token):
+    if not verify_csrf_token(csrf_token, csrf_binding(request)):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
     session_id = request.cookies.get(SESSION_COOKIE_NAME)

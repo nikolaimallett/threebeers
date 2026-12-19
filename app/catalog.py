@@ -13,6 +13,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models import Checkin, Drink, Producer, Tag
@@ -137,10 +138,7 @@ def clean_tag_names(names: Iterable[str]) -> list[str]:
     return cleaned
 
 
-def resolve_tags(db: Session, names: list[str], created_by: str) -> list[Tag]:
-    """Resolve tag names to rows, creating the ones that do not exist yet:
-    one tag per normalized name (the same dedupe intent producers carry), so
-    a suggested-and-typed name that matches nothing becomes a new tag."""
+def _resolve_tags_once(db: Session, names: list[str], created_by: str) -> list[Tag]:
     tags: list[Tag] = []
     for name in names:
         normalized = normalize_name(name)
@@ -155,7 +153,34 @@ def resolve_tags(db: Session, names: list[str], created_by: str) -> list[Tag]:
             )
             db.add(tag)
         tags.append(tag)
+    # Flush here, before the caller's row: a tag name a concurrent create
+    # committed in the meantime surfaces as an integrity error at the retry
+    # below, not as a duplicate row.
+    db.flush()
     return tags
+
+
+def resolve_tags(db: Session, names: list[str], created_by: str) -> list[Tag]:
+    """Resolve tag names to rows, creating the ones that do not exist yet:
+    one tag per normalized name (the same dedupe intent producers carry), so
+    a suggested-and-typed name that matches nothing becomes a new tag.
+
+    The lookup-and-create is not atomic, and the unique index (design.md §4)
+    is the last line of defense: a concurrent create that committed the same
+    name between our lookup and our flush makes the flush fail, and one
+    retry — its lookup now finding the winner — settles it. A second collision
+    re-raises; the caller's error handler logs it."""
+    try:
+        return _resolve_tags_once(db, names, created_by)
+    except IntegrityError:
+        db.rollback()
+        return _resolve_tags_once(db, names, created_by)
+
+
+def find_tag_by_norm(db: Session, name_norm: str) -> Tag | None:
+    """The tag with this normalized name — at most one (the dedupe rule), so
+    a `?tag=` filter value resolves to a row or to nothing."""
+    return db.scalar(select(Tag).where(Tag.name_norm == name_norm))
 
 
 # --- drink page stats ----------------------------------------------------------------

@@ -55,6 +55,25 @@ def _apply_delta(connection, delta):
             " (SELECT name FROM producers WHERE id = :producer_id), :style)",
             {k: drink[k] for k in ("id", "name", "producer_id", "style")},
         )
+        # Tags ride the drink upsert as {id, name} objects; the bare-names
+        # shape (an offline creation) is skipped, mirroring setDrinkTags.
+        tags = drink.get("tags") or []
+        if tags and isinstance(tags[0], dict):
+            for tag in tags:
+                connection.execute(
+                    "INSERT OR REPLACE INTO tags (id, name) VALUES (:id, :name)",
+                    {"id": tag["id"], "name": tag["name"]},
+                )
+            connection.execute(
+                "DELETE FROM drink_tags WHERE drink_id = :id",
+                {"id": drink["id"]},
+            )
+            for tag in tags:
+                connection.execute(
+                    "INSERT OR IGNORE INTO drink_tags (drink_id, tag_id)"
+                    " VALUES (:drink_id, :tag_id)",
+                    {"drink_id": drink["id"], "tag_id": tag["id"]},
+                )
     connection.commit()
 
 
@@ -153,6 +172,43 @@ def test_delta_is_idempotent(db, producer, drink, tmp_path):
         _apply_delta(connection, delta)
         assert connection.execute("SELECT COUNT(*) FROM drinks").fetchone()[0] == 2
         assert connection.execute("SELECT COUNT(*) FROM drinks_fts").fetchone()[0] == 2
+    finally:
+        connection.close()
+
+
+def test_delta_applies_tags(db, producer, drink, tmp_path):
+    """Tags ride the drink upsert; the local catalog keeps the drink <-> tag
+    join, so a tag edit propagates (design.md §6)."""
+    if not fts5_available(db):
+        pytest.skip("this SQLite build has no FTS5")
+    dest = tmp_path / "catalog.db"
+    build_snapshot(db, dest)
+
+    connection = sqlite3.connect(dest)
+    try:
+        _apply_delta(
+            connection,
+            {
+                "producers": [],
+                "drinks": [
+                    {
+                        "id": "d-tag",
+                        "name": "Tagged Beer",
+                        "producer_id": producer.id,
+                        "category": "beer",
+                        "style": None,
+                        "abv": None,
+                        "vintage": None,
+                        "tags": [{"id": "t-1", "name": "Semisweet"}],
+                    }
+                ],
+            },
+        )
+        rows = connection.execute(
+            "SELECT t.name FROM drink_tags dt JOIN tags t ON t.id = dt.tag_id"
+            " WHERE dt.drink_id = 'd-tag'"
+        ).fetchall()
+        assert [row[0] for row in rows] == ["Semisweet"]
     finally:
         connection.close()
 

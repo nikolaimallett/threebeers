@@ -1,10 +1,16 @@
-/* offline_sync.js — the browser glue for the offline outbox (design.md §6).
+/* offline_sync.js — the offline outbox: queueing, flushing, and the queued /
+   stuck surface (design.md §6).
 
-   Wires the pure flush logic (outbox.js) to IndexedDB and fetch: queues
-   check-ins, deletes, and offline-created drinks/producers, flushes the
-   outbox on load and whenever the connection returns, and surfaces what is
-   queued or stuck. It is enhancement only — every page works with JS
-   disabled, and nothing here runs unless this script is included.
+   Queues check-ins, deletes, and offline-created drinks/producers into
+   IndexedDB, flushes the queue through the pure logic in outbox.js on load
+   and whenever the connection returns, and surfaces what is queued or stuck.
+   It is enhancement only — every page works with JS disabled, and nothing
+   here runs unless this script is included.
+
+   The form side — wiring the check-in, delete, drink, producer, and edit
+   forms to this queue and filling the chained forms from it — lives in
+   offline_forms.js, which loads after this file and consumes the
+   window.offlineSync surface it exposes.
 
    The flush logic itself is loaded as an ES module (outbox.js) via dynamic
    import, so the queueing and UI below are available even before it arrives.
@@ -82,6 +88,20 @@
     },
     postProducer: async function (record) {
       return postCatalog("/api/producers", withId(record));
+    },
+    updateDrink: async function (record) {
+      // The row is addressed by its own id in the path; the payload carries
+      // the edited fields (design.md §5).
+      return postCatalog(
+        "/api/drinks/" + encodeURIComponent(record.payload.drink_id),
+        record.payload
+      );
+    },
+    updateProducer: async function (record) {
+      return postCatalog(
+        "/api/producers/" + encodeURIComponent(record.payload.producer_id),
+        record.payload
+      );
     },
     deleteCheckin: async function (record) {
       var response = await fetch("/api/checkins/" + encodeURIComponent(record.payload.checkin_id), {
@@ -276,6 +296,52 @@
     return record.id;
   }
 
+  // Queue a drink edit made while offline. The row already exists — its id
+  // rides in the form's action — so this is a separate op that flushes after
+  // any create that precedes it (design.md §6). The producer rides the edit
+  // too: the form carries it, so a move flushes with the row. The local
+  // catalog is left to the changes delta that follows the flush.
+  async function queueDrinkUpdate(form, drinkId) {
+    var abv = form.querySelector('input[name="abv"]').value.trim();
+    var vintage = form.querySelector('input[name="vintage"]').value.trim();
+    await saveRecord({
+      id: newId(),
+      op: "drink_update",
+      payload: {
+        drink_id: drinkId,
+        producer_id: form.querySelector('input[name="producer_id"]').value || null,
+        name: form.querySelector('input[name="name"]').value,
+        category: form.querySelector('select[name="category"]').value,
+        tags: tagNames(form.querySelector('input[name="tags"]').value),
+        style: form.querySelector('input[name="style"]').value || null,
+        abv: abv === "" ? null : toNumber(abv),
+        vintage: vintage === "" ? null : toNumber(vintage),
+        notes: form.querySelector('textarea[name="notes"]').value || null,
+      },
+      created_at: new Date().toISOString(),
+      status: "pending",
+      last_error: null,
+    });
+  }
+
+  // Queue a producer edit made while offline.
+  async function queueProducerUpdate(form, producerId) {
+    await saveRecord({
+      id: newId(),
+      op: "producer_update",
+      payload: {
+        producer_id: producerId,
+        name: form.querySelector('input[name="name"]').value,
+        kind: form.querySelector('select[name="kind"]').value,
+        location: form.querySelector('input[name="location"]').value || null,
+        notes: form.querySelector('textarea[name="notes"]').value || null,
+      },
+      created_at: new Date().toISOString(),
+      status: "pending",
+      last_error: null,
+    });
+  }
+
   // --- flushing --------------------------------------------------------------
 
   async function flush() {
@@ -309,6 +375,8 @@
     delete: "deletion",
     drink: "drink",
     producer: "producer",
+    drink_update: "drink edit",
+    producer_update: "producer edit",
   };
 
   function queuedCopy(records) {
@@ -368,333 +436,31 @@
     }
   }
 
-  // --- form wiring ------------------------------------------------------------
-
-  // Where a queued row sends the browser: the same handoff the server would
-  // have made, with the queued row's id riding in the URL so the next form in
-  // the chain can fill itself from the outbox.
-  function returnToValue(form) {
-    var input = form.querySelector('input[name="return_to"]');
-    return input ? input.value : "";
-  }
-
-  function drinkRedirect(form, id) {
-    if (returnToValue(form) === "/checkins/new") {
-      return "/checkins/new?drink_id=" + encodeURIComponent(id);
-    }
-    return "/";
-  }
-
-  function producerRedirect(form, id) {
-    if (returnToValue(form) === "/drinks/new") {
-      return "/drinks/new?producer_id=" + encodeURIComponent(id);
-    }
-    return "/";
-  }
-
-  // Queue a form's submission while offline; if the queue itself cannot be
-  // written (no IndexedDB), post the form as usual so the failure is visible
-  // rather than silent (design.md §2).
-  function queueOrSubmit(form, queue) {
-    return function (event) {
-      if (!navigator.onLine) {
-        event.preventDefault();
-        queue(form)
-          .then(function (destination) {
-            window.location = destination;
-          })
-          .catch(function () {
-            form.submit();
-          });
-      }
-    };
-  }
-
-  // The drink field's error slot: the server renders its own span on a
-  // re-render (same id); this reuses or creates it, so an offline submit
-  // that cannot queue answers in the form instead of dying at the network.
-  function showDrinkError(form, message) {
-    var slot = form.querySelector("#drink-error");
-    if (!slot) {
-      slot = document.createElement("span");
-      slot.id = "drink-error";
-      slot.className = "error";
-      slot.setAttribute("role", "alert");
-      var anchor = form.querySelector("#pick-results");
-      if (anchor) {
-        anchor.parentNode.insertBefore(slot, anchor.nextSibling);
-      } else {
-        form.appendChild(slot);
-      }
-    }
-    slot.textContent = message;
-  }
-
-  // The producer field's error slot, same deal as the drink field's.
-  function showProducerError(form, message) {
-    var slot = form.querySelector("#producer-error");
-    if (!slot) {
-      slot = document.createElement("span");
-      slot.id = "producer-error";
-      slot.className = "error";
-      slot.setAttribute("role", "alert");
-      var anchor = form.querySelector("#producer-pick-results");
-      if (anchor) {
-        anchor.parentNode.insertBefore(slot, anchor.nextSibling);
-      } else {
-        form.appendChild(slot);
-      }
-    }
-    slot.textContent = message;
-  }
-
-  // Queue the check-in and leave for the timeline. A queue that cannot be
-  // written says so in the form: posting as usual would only fail at the
-  // network, offline.
-  function queueAndRedirect(form) {
-    queueCheckin(form)
-      .then(function (queued) {
-        if (queued) {
-          window.location = "/";
-        } else {
-          showDrinkError(form, "Drink is required.");
-        }
-      })
-      .catch(function () {
-        showDrinkError(form, "The check-in could not be saved.");
-      });
-  }
-
-  function wireCheckinForm() {
-    var form = document.querySelector('form[action="/checkins/new"]');
-    if (!form) {
-      return;
-    }
-    // Offline, the raw post would die at the network, so it never goes out:
-    // the submit queues instead (design.md §6 — never silently drop input).
-    // A drink chosen queues straight away; with nothing chosen, the typed
-    // name resolves against the local catalog first — the offline stand-in
-    // for the server's drink_name resolution (flows.md: check-in). The
-    // JS-disabled form still posts as usual and fails visibly (design.md
-    // §2); this handler is the JS path.
-    form.addEventListener("submit", function (event) {
-      if (navigator.onLine) {
-        return;
-      }
-      event.preventDefault();
-      var drinkId = form.querySelector("#drink-id").value;
-      if (drinkId) {
-        queueAndRedirect(form);
-        return;
-      }
-      var name = form.querySelector("#drink-search").value.trim();
-      if (!name) {
-        showDrinkError(form, "Drink is required.");
-        return;
-      }
-      if (!window.catalog || !window.catalog.isReady()) {
-        showDrinkError(form, "The offline catalog is not available.");
-        return;
-      }
-      window.catalog
-        .searchDrinks(name)
-        .then(function (rows) {
-          if (rows.length === 1 && rows[0].id) {
-            form.querySelector("#drink-id").value = rows[0].id;
-            queueAndRedirect(form);
-          } else if (rows.length > 1) {
-            showDrinkError(form, "Multiple drinks match that name.");
-          } else {
-            showDrinkError(form, "No drink matches that name.");
-          }
-        })
-        .catch(function () {
-          showDrinkError(form, "The offline catalog is not available.");
-        });
-    });
-  }
-
-  function wireDeleteForm() {
-    var form = document.querySelector('form[action$="/delete"]');
-    if (!form) {
-      return;
-    }
-    var match = form.action.match(/\/checkins\/([^/]+)\/delete$/);
-    var checkinId = match ? match[1] : null;
-    if (!checkinId) {
-      return;
-    }
-    form.addEventListener("submit", function (event) {
-      if (!navigator.onLine) {
-        event.preventDefault();
-        queueDelete(checkinId)
-          .then(function () {
-            window.location = "/";
-          })
-          .catch(function () {
-            form.submit();
-          });
-      }
-    });
-  }
-
-  // The drink creation form queues offline like the others, with one step
-  // more: its producer field is a search, so a typed-but-unpicked name is
-  // resolved against the local catalog first — the offline stand-in for the
-  // server's producer_name resolution. The queue never holds a drink whose
-  // producer is unresolved.
-  function queueDrinkAndRedirect(form) {
-    queueDrink(form)
-      .then(function (id) {
-        window.location = drinkRedirect(form, id);
-      })
-      .catch(function () {
-        showProducerError(form, "The drink could not be saved.");
-      });
-  }
-
-  function wireDrinkForm() {
-    var form = document.querySelector('form[action="/drinks/new"]');
-    if (!form) {
-      return;
-    }
-    form.addEventListener("submit", function (event) {
-      if (navigator.onLine) {
-        return;
-      }
-      event.preventDefault();
-      var producerId = form.querySelector("#producer-id").value;
-      if (producerId) {
-        queueDrinkAndRedirect(form);
-        return;
-      }
-      var name = form.querySelector("#producer-search").value.trim();
-      if (!name) {
-        showProducerError(form, "Producer is required.");
-        return;
-      }
-      if (!window.catalog || !window.catalog.isReady()) {
-        showProducerError(form, "The offline catalog is not available.");
-        return;
-      }
-      window.catalog
-        .searchProducers(name)
-        .then(function (rows) {
-          if (rows.length === 1 && rows[0].id) {
-            form.querySelector("#producer-id").value = rows[0].id;
-            queueDrinkAndRedirect(form);
-          } else if (rows.length > 1) {
-            showProducerError(form, "Multiple producers match that name.");
-          } else {
-            showProducerError(form, "No producer matches that name.");
-          }
-        })
-        .catch(function () {
-          showProducerError(form, "The offline catalog is not available.");
-        });
-    });
-  }
-
-  // The producer creation form queues offline: queue the row, then leave for
-  // the next form in the chain (or the timeline).
-  function wireCreateForm(selector, queue, redirect) {
-    var form = document.querySelector(selector);
-    if (!form) {
-      return;
-    }
-    form.addEventListener(
-      "submit",
-      queueOrSubmit(form, function (f) {
-        return queue(f).then(function (id) {
-          return redirect(f, id);
-        });
-      })
-    );
-  }
-
-  // --- filling forms from the outbox -------------------------------------------
-
-  // The check-in form re-opened after an offline drink creation carries the
-  // queued drink's id in the URL: fill the form from the queued record so
-  // the chain continues without a server round-trip.
-  function fillQueuedDrinkIntoCheckinForm() {
-    var search = document.getElementById("drink-search");
-    var drinkId = document.getElementById("drink-id");
-    if (!search || !drinkId) {
-      return;
-    }
-    var wanted = new URLSearchParams(window.location.search).get("drink_id");
-    if (!wanted) {
-      return;
-    }
-    pendingRecords().then(function (records) {
-      var record = records.find(function (item) {
-        return item.op === "drink" && item.id === wanted;
-      });
-      if (!record) {
-        return;
-      }
-      drinkId.value = record.id;
-      search.value = (record.payload && record.payload.name) || "";
-    });
-  }
-
-  // The drink form re-opened after an offline producer creation carries the
-  // queued producer's id in the URL: fill the form from the queued record so
-  // the chain continues without a server round-trip. An online re-render
-  // already carries the name (the server resolves the id), so the filled
-  // form is left alone.
-  function fillQueuedProducerIntoDrinkForm() {
-    var search = document.getElementById("producer-search");
-    var producerId = document.getElementById("producer-id");
-    if (!search || !producerId) {
-      return;
-    }
-    var wanted = new URLSearchParams(window.location.search).get("producer_id");
-    if (!wanted || producerId.value) {
-      return;
-    }
-    pendingRecords().then(function (records) {
-      var record = records.find(function (item) {
-        return item.op === "producer" && item.id === wanted;
-      });
-      if (!record) {
-        return;
-      }
-      producerId.value = record.id;
-      search.value = (record.payload && record.payload.name) || "";
-    });
-  }
-
   // --- lifecycle --------------------------------------------------------------
 
-  function init() {
+  // The database handle the queueing writes through. The form wiring waits on
+  // `ready` before it wires, so a page with no database gets no wiring — the
+  // offline features stay off (design.md §2: never silently drop input; a
+  // queue that cannot be written says so).
+  var ready = Promise.resolve(false);
+  if ("indexedDB" in window) {
+    ready = openIdb()
+      .then(function (opened) {
+        idbDb = opened;
+        return true;
+      })
+      .catch(function () {
+        return false;
+      });
+
     // The flush logic is an ES module; load it without blocking the queueing
-    // and UI wiring below.
+    // and UI wiring above.
     var outboxReady = import("/static/js/offline/outbox.js")
       .then(function (module) {
         flushQueue = module.flushQueue;
       })
       .catch(function () {
         /* the outbox simply will not flush this session */
-      });
-
-    if (!("indexedDB" in window)) {
-      return;
-    }
-    var idbReady = openIdb()
-      .then(function (opened) {
-        idbDb = opened;
-        wireCheckinForm();
-        wireDeleteForm();
-        wireDrinkForm();
-        wireCreateForm('form[action="/producers/new"]', queueProducer, producerRedirect);
-        fillQueuedDrinkIntoCheckinForm();
-        fillQueuedProducerIntoDrinkForm();
-        return render();
-      })
-      .catch(function () {
-        /* no IndexedDB: the offline features stay off */
       });
 
     window.addEventListener("online", flush);
@@ -704,10 +470,28 @@
       }
     });
 
+    // The queued / stuck surface renders once the database is open — before
+    // any flush, and whether or not the flush logic ever arrives.
+    ready.then(function (opened) {
+      if (opened) {
+        render();
+      }
+    });
+
     // Flush once the flush logic and the database are both ready, so a pending
     // outbox syncs on load instead of waiting for the next trigger.
-    Promise.all([outboxReady, idbReady]).then(flush);
+    Promise.all([outboxReady, ready]).then(flush);
   }
 
-  init();
+  // The surface the form wiring (offline_forms.js) consumes.
+  window.offlineSync = {
+    ready: ready,
+    pendingRecords: pendingRecords,
+    queueCheckin: queueCheckin,
+    queueDelete: queueDelete,
+    queueDrink: queueDrink,
+    queueProducer: queueProducer,
+    queueDrinkUpdate: queueDrinkUpdate,
+    queueProducerUpdate: queueProducerUpdate,
+  };
 })();

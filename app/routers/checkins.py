@@ -1,5 +1,6 @@
-"""Check-in routes (M1): the check-in form, its drink picker, the check-in
-detail page, and soft delete (flows.md: check-in / check-in detail).
+"""Check-in routes (M1): the check-in form, its drink picker and venue
+suggestions, the check-in detail page, and soft delete (flows.md: check-in /
+check-in detail).
 
 The form works with JS disabled: the drink field is a plain text input that
 the server resolves to a unique drink; JS layers the picker on top.
@@ -15,7 +16,7 @@ from fastapi import (
     Request,
     Response,
 )
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy.orm import Session
 
 from app.catalog import normalize_name
@@ -24,12 +25,13 @@ from app.checkins import (
     rating_to_stored,
     soft_delete_checkin,
     validate_rating,
+    venue_suggestions,
 )
 from app.db import get_db
 from app.models import Checkin, Drink, User
 from app.search import search_catalog
-from app.security import get_current_user, verify_csrf_token
-from app.util import format_timestamp, new_id, utcnow_iso
+from app.security import csrf_binding, get_current_user, verify_csrf_token
+from app.util import format_timestamp, is_valid_id, new_id, utcnow_iso
 
 router = APIRouter()
 
@@ -94,16 +96,40 @@ def checkin_form(request: Request, db: Session = Depends(get_db), drink_id: str 
 @router.get("/checkins/pick")
 def checkin_pick(request: Request, db: Session = Depends(get_db), q: str = ""):
     """Picker results for the check-in form: the same search engine as
-    /search (flows.md: search — surface 2), drinks only, as a fragment."""
+    /search (flows.md: search — surface 2), drinks only, as JSON. The picker
+    merges the local and server rows itself (design.md §6 — local wins on
+    id), so the endpoint answers rows, not markup."""
     results = search_catalog(db, q)
     create_url = None
     if results.queried and not results.drinks:
         create_url = _create_drink_url(q)
-    return request.app.state.templates.TemplateResponse(
-        request,
-        "partials/checkin_pick_partial.html",
-        {"drinks": results.drinks[:PICK_LIMIT], "create_url": create_url},
-    )
+    return {
+        "drinks": [
+            {
+                "id": drink.id,
+                "name": drink.name,
+                "producer_name": drink.producer_name,
+                "category": drink.category,
+            }
+            for drink in results.drinks[:PICK_LIMIT]
+        ],
+        "create_url": create_url,
+    }
+
+
+@router.get("/checkins/venues")
+def checkin_venues(request: Request, db: Session = Depends(get_db), q: str = ""):
+    """Venue suggestions for the check-in form: the requester's own past
+    venues, most recently used first (flows.md: check-in). Check-ins are
+    self-only, so the list never carries another user's venues. The endpoint
+    answers JSON, so it answers JSON errors too — the page-based error
+    renderer would hand an anonymous caller's fetch an HTML page."""
+    user = get_current_user(request, db)
+    if user is None:
+        return JSONResponse(
+            {"detail": "Log in to use the venue suggestions."}, status_code=401
+        )
+    return {"venues": venue_suggestions(db, user.id, q)}
 
 
 @router.post("/checkins/new")
@@ -117,7 +143,7 @@ def checkin_create(
     venue: str = Form(""),
     csrf_token: str = Form(""),
 ):
-    if not verify_csrf_token(csrf_token):
+    if not verify_csrf_token(csrf_token, csrf_binding(request)):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
     user = get_current_user(request, db)
@@ -193,6 +219,8 @@ def checkin_create(
 
 @router.get("/checkins/{checkin_id}")
 def checkin_detail(request: Request, checkin_id: str, db: Session = Depends(get_db)):
+    if not is_valid_id(checkin_id):
+        raise HTTPException(status_code=404)
     user = get_current_user(request, db)
     if user is None:
         return RedirectResponse(f"/login?next=/checkins/{checkin_id}", status_code=303)
@@ -222,8 +250,10 @@ def checkin_delete(
     db: Session = Depends(get_db),
     csrf_token: str = Form(""),
 ):
-    if not verify_csrf_token(csrf_token):
+    if not verify_csrf_token(csrf_token, csrf_binding(request)):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
+    if not is_valid_id(checkin_id):
+        raise HTTPException(status_code=404)
 
     user = get_current_user(request, db)
     if user is None:

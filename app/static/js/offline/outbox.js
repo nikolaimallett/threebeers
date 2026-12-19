@@ -7,10 +7,12 @@
 
    A queued record (design.md §6):
      { id, op, payload, created_at, status, last_error }
-   op is 'checkin' | 'delete' | 'drink' | 'producer'. For checkin/drink/producer
-   the record id IS the client-generated id the server stores the row under, so
-   server responses map straight back to the record. For delete, payload
-   names the check-in being tombstoned.
+   op is 'checkin' | 'delete' | 'drink' | 'producer' | 'drink_update' |
+   'producer_update'. For checkin/drink/producer the record id IS the
+   client-generated id the server stores the row under, so server responses map
+   straight back to the record. For delete, payload names the check-in being
+   tombstoned. For drink_update/producer_update, payload names the row being
+   edited and carries its new fields; the record id is this record's own.
 
    The flush walks the queue oldest-first. Consecutive check-ins ride one
    batch; a drink or producer queued before a check-in that points at it has
@@ -26,6 +28,13 @@ async function postCatalogRow(record, adapters) {
   return record.op === "drink"
     ? adapters.postDrink(record)
     : adapters.postProducer(record);
+}
+
+// Post one record's catalog edit (drink or producer). Resolves { ok, error }.
+async function postCatalogUpdate(record, adapters) {
+  return record.op === "drink_update"
+    ? adapters.updateDrink(record)
+    : adapters.updateProducer(record);
 }
 
 // The check-in body the batch endpoint expects (design.md §5).
@@ -139,6 +148,9 @@ export async function flushQueue(records, adapters) {
         settle(await postCatalogRow(record, adapters), record, sent, stuck, sentIds);
         index += 1;
       }
+    } else if (record.op === "drink_update" || record.op === "producer_update") {
+      settle(await postCatalogUpdate(record, adapters), record, sent, stuck, sentIds);
+      index += 1;
     } else if (record.op === "delete") {
       settle(await adapters.deleteCheckin(record), record, sent, stuck, sentIds);
       index += 1;

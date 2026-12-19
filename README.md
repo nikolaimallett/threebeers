@@ -51,7 +51,9 @@ Open <http://127.0.0.1:8000>. The container runs migrations on every start.
   `Secure` flag even though the proxy forwards plain HTTP to the app. The
   server warns at startup when it is unset.
 - `THREEBEERS_ADMIN_USER` — optional: username made admin on startup and at
-  signup.
+  signup. While signup is open the name is first-come-first-served: claim it
+  before opening signup, or close signup until you have. The server warns at
+  startup while the name is unclaimed.
 - `THREEBEERS_ALLOW_SIGNUP` — optional: set to `0` to close signup (open by
   default).
 

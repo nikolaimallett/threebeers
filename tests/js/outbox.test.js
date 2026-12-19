@@ -31,6 +31,8 @@ function fakeAdapters(overrides = {}) {
     postCheckins: [],
     postDrink: [],
     postProducer: [],
+    updateDrink: [],
+    updateProducer: [],
     deleteCheckin: [],
   };
   const adapters = {
@@ -47,6 +49,16 @@ function fakeAdapters(overrides = {}) {
     postProducer: async (rec) => {
       calls.postProducer.push(rec);
       if (overrides.postProducer) return overrides.postProducer(rec);
+      return { ok: true };
+    },
+    updateDrink: async (rec) => {
+      calls.updateDrink.push(rec);
+      if (overrides.updateDrink) return overrides.updateDrink(rec);
+      return { ok: true };
+    },
+    updateProducer: async (rec) => {
+      calls.updateProducer.push(rec);
+      if (overrides.updateProducer) return overrides.updateProducer(rec);
       return { ok: true };
     },
     deleteCheckin: async (rec) => {
@@ -258,6 +270,87 @@ test("a refused drink is stuck with its error", async () => {
   assert.deepEqual(result.sent, []);
   assert.equal(result.stuck.length, 1);
   assert.equal(result.stuck[0].last_error, "A drink with this name already exists for this producer.");
+});
+
+// --- catalog edits ----------------------------------------------------------------
+
+test("an offline drink edit is posted and sent", async () => {
+  const { adapters, calls } = fakeAdapters();
+  const rec = record({
+    id: "u1",
+    op: "drink_update",
+    payload: { drink_id: "d1", name: "Renamed Beer", category: "beer" },
+  });
+
+  const result = await flushQueue([rec], adapters);
+
+  assert.deepEqual(result.sent, ["u1"]);
+  assert.deepEqual(result.stuck, []);
+  assert.equal(calls.updateDrink.length, 1);
+  assert.equal(calls.postDrink.length, 0);
+});
+
+test("an offline producer edit is posted and sent", async () => {
+  const { adapters, calls } = fakeAdapters();
+  const rec = record({
+    id: "u1",
+    op: "producer_update",
+    payload: { producer_id: "p1", name: "Renamed Brewery", kind: "brewery" },
+  });
+
+  const result = await flushQueue([rec], adapters);
+
+  assert.deepEqual(result.sent, ["u1"]);
+  assert.deepEqual(result.stuck, []);
+  assert.equal(calls.updateProducer.length, 1);
+  assert.equal(calls.postProducer.length, 0);
+});
+
+test("a refused drink edit is stuck with its error", async () => {
+  const { adapters } = fakeAdapters({
+    updateDrink: () => ({ ok: false, error: "That drink doesn't exist." }),
+  });
+  const rec = record({
+    id: "u1",
+    op: "drink_update",
+    payload: { drink_id: "gone", name: "X", category: "beer" },
+  });
+
+  const result = await flushQueue([rec], adapters);
+
+  assert.deepEqual(result.sent, []);
+  assert.equal(result.stuck.length, 1);
+  assert.equal(result.stuck[0].last_error, "That drink doesn't exist.");
+});
+
+test("a create and its edit flush oldest-first", async () => {
+  // Offline create-then-edit: two separate records. The flush walks them in
+  // order, so the create lands before the edit of it (design.md §6).
+  const order = [];
+  const { adapters } = fakeAdapters({
+    postDrink: () => {
+      order.push("create");
+      return { ok: true };
+    },
+    updateDrink: () => {
+      order.push("edit");
+      return { ok: true };
+    },
+  });
+  const records = [
+    record({ id: "d1", op: "drink", payload: { name: "Test Beer", producer_id: "p1" } }),
+    record({
+      id: "u1",
+      op: "drink_update",
+      payload: { drink_id: "d1", name: "Renamed", category: "beer" },
+    }),
+  ];
+
+  const result = await flushQueue(records, adapters);
+
+  assert.deepEqual(result.sent, ["d1", "u1"]);
+  assert.deepEqual(result.stuck, []);
+  assert.deepEqual(order, ["create", "edit"]);
 });
 
 // --- tombstone (delete) -------------------------------------------------------
