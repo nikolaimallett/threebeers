@@ -169,6 +169,55 @@ def test_snapshot_rebuilds_when_the_schema_version_is_old(app, authed, drink):
     assert version == SCHEMA_VERSION
 
 
+def test_snapshot_an_old_schema_never_304s(app, authed):
+    # The schema check outranks the ETag: with the watermark unmoved, a
+    # rebuilt file carries the same ETag the client holds — a matching
+    # If-None-Match must still answer 200, or the client would keep the
+    # old-shape catalog forever (design.md §5).
+    client, _ = authed
+    etag = client.get("/api/snapshot").headers["etag"]
+    snapshot_path = app.state.snapshot_dir / SNAPSHOT_FILENAME
+    connection = sqlite3.connect(snapshot_path)
+    try:
+        connection.execute("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
+        connection.commit()
+    finally:
+        connection.close()
+    response = client.get("/api/snapshot", headers={"If-None-Match": etag})
+    assert response.status_code == 200
+
+
+def test_snapshot_delta_flow_delivers_rows_after_a_move(authed, producer, drink):
+    # The documented sync flow (design.md §6): the conditional GET 304s
+    # against the unchanged snapshot file — its watermark trails the database
+    # by design — and /api/changes carries the rows created since. Before the
+    # ETag/watermark split, every catalog move rebuilt the file, answered 200,
+    # and turned every delta into a full re-download.
+    client, token = authed
+    etag = client.get("/api/snapshot").headers["etag"]
+    watermark = etag.strip('"')
+
+    drink_id = new_id()
+    created = client.post(
+        "/api/drinks",
+        json={
+            "id": drink_id,
+            "name": "Delta Beer",
+            "producer_id": producer.id,
+            "category": "beer",
+        },
+        headers={"X-CSRF-Token": token},
+    )
+    assert created.status_code == 200
+
+    # The file has not moved: the conditional GET still 304s.
+    assert client.get("/api/snapshot", headers={"If-None-Match": etag}).status_code == 304
+
+    # The delta since the watermark carries the new row.
+    body = client.get("/api/changes", params={"since": watermark}).json()
+    assert drink_id in {entry["id"] for entry in body["drinks"]}
+
+
 # --- changes ----------------------------------------------------------------------
 
 

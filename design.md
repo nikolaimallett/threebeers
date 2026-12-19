@@ -297,10 +297,12 @@ accepting it would settle the poster's record as sent while nothing of theirs is
   drinks) — plus FTS5
   virtual tables over (drink name, producer name, style) and (producer name), and a `meta` table. The
   FTS tables are omitted when this SQLite build lacks FTS5 and the client falls back to the LIKE
-  search. Served with `ETag` (the watermark); `If-None-Match` returns `304`. A snapshot whose
-  watermark trails the database's newest `created_at`/`updated_at` is stale and rebuilt on request,
-  and so is one carrying an older schema version (a snapshot cached by an earlier release). Target
-  < 10 MB gzipped for 100k drinks.
+  search. Served with `ETag` (the file's watermark); `If-None-Match` returns `304`. The ETag may
+  trail the database's newest `created_at`/`updated_at` — a `304` means the file has not moved, and
+  the client closes the gap with `/api/changes`. The file is rebuilt when it is missing or
+  unreadable, when it carries an older schema version (an old-schema file never `304`s, so the
+  client always lands on the new shape), or on a request without `If-None-Match` — a full download
+  always gets the current catalog. Target < 10 MB gzipped for 100k drinks.
 - `GET /api/changes?since=<iso8601>` — JSON delta of rows created or edited since `since`:
   `{ "watermark": ..., "drinks": [...], "producers": [...] }`, each entry carrying an
   `op: "upsert"`. An edit stamps `updated_at`, so it rides the delta too; drink entries carry
@@ -394,8 +396,9 @@ file, not IndexedDB)
   the insert is best-effort. The later sync reconciles by the same client-generated id (an upsert,
   no conflict).
 - Snapshot refresh: on app load when online, `GET /api/snapshot` with `If-None-Match`; on 304, then
-  `GET /api/changes?since=<watermark>` and apply deltas to the local DB. On first run or corruption:
-  full snapshot download. Re-download the full snapshot only on integrity failure, not on every
+  `GET /api/changes?since=<watermark>` and apply deltas to the local DB. On first run, on corruption,
+  or when the stored watermark is empty (an empty-catalog snapshot cannot feed the delta): full
+  snapshot download. Re-download the full snapshot only on integrity failure, not on every
   mismatch.
 - Storage: request persistence via `navigator.storage.persist()` after first install (OPFS files are
   not subject to the 7-day eviction rule for installed PWAs; this protects the non-installed case).

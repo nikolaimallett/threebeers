@@ -162,22 +162,30 @@ def _normalize_timestamp(raw: Any) -> tuple[str | None, str | None]:
 @router.get("/snapshot")
 def get_snapshot(request: Request, db: Session = Depends(get_db)):
     """The full catalog as a prebuilt SQLite file (design.md §5). Built on
-    demand and cached to the volume; rebuilt when its watermark trails the
-    database's or its schema version is old. ``If-None-Match`` against the
-    watermark returns 304."""
+    demand and cached to the volume. The ETag is the file's watermark and may
+    trail the database's: a conditional GET that matches it returns 304 and
+    the client closes the gap with /api/changes — rebuilding the file on every
+    catalog move would move the ETag and turn every delta into a full
+    re-download. The file is rebuilt when it is missing or unreadable, when
+    its schema version is old (an old-schema file never 304s, so the client
+    always lands on the new shape even when the watermark has not moved), or
+    when the request carries no ``If-None-Match`` — a full download always
+    gets the current catalog."""
     _require_user(request, db)
     snapshot_path = request.app.state.snapshot_dir / SNAPSHOT_FILENAME
+    wants_full = not request.headers.get("if-none-match")
 
     with request.app.state.snapshot_lock:
         watermark = current_watermark(db)
         built = snapshot_watermark(snapshot_path)
         version = snapshot_schema_version(snapshot_path)
-        if built is None or version != SCHEMA_VERSION or built < watermark:
+        schema_is_old = version != SCHEMA_VERSION
+        if built is None or schema_is_old or wants_full:
             build_snapshot(db, snapshot_path)
             built = watermark
 
     etag = f'"{built}"'
-    if request.headers.get("if-none-match", "").strip() == etag:
+    if not schema_is_old and request.headers.get("if-none-match", "").strip() == etag:
         return Response(status_code=304)
     return FileResponse(
         snapshot_path,
