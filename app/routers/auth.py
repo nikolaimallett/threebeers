@@ -16,6 +16,7 @@ from app.security import (
     destroy_session,
     get_current_user,
     hash_password,
+    login_throttle,
     set_anonymous_csrf_cookie,
     set_session_cookie,
     verify_csrf_token,
@@ -37,6 +38,10 @@ router = APIRouter()
 _DUMMY_HASH = hash_password("timing-equalizer-not-a-real-password")
 
 _INVALID_CREDENTIALS = "Invalid username or password."
+# The throttle's answer (security.py: login throttling). It names the misses,
+# not the account: every username — existing or not — misses alike, so the
+# message reveals nothing about which usernames exist.
+_TOO_MANY_ATTEMPTS = "Too many attempts. Try again later."
 
 
 def _safe_next(raw: str | None) -> str:
@@ -193,6 +198,16 @@ def login_submit(
 
     target = _safe_next(next)
     normalized = normalize_username(username)
+
+    # The throttle answers before any password work: a blocked username waits
+    # out the window whether or not the password is right.
+    if normalized and login_throttle.blocked(normalized):
+        return request.app.state.templates.TemplateResponse(
+            request,
+            "login.html",
+            {"next": target, "username": username, "error": _TOO_MANY_ATTEMPTS},
+        )
+
     user = db.scalar(select(User).where(User.username == normalized)) if normalized else None
     if user is None:
         verify_password(password, _DUMMY_HASH)  # equalize timing
@@ -201,11 +216,17 @@ def login_submit(
         authenticated = verify_password(password, user.password_hash)
 
     if not authenticated:
+        if normalized:
+            login_throttle.record_failure(normalized)
         return request.app.state.templates.TemplateResponse(
             request,
             "login.html",
             {"next": target, "username": username, "error": _INVALID_CREDENTIALS},
         )
+
+    # A success clears the counter (the username is necessarily non-empty:
+    # the row was found by it).
+    login_throttle.reset(normalized)
 
     # Session-fixation protection: destroy any old session, issue a fresh one.
     old_session_id = request.cookies.get(SESSION_COOKIE_NAME)

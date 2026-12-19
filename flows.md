@@ -68,6 +68,13 @@ default (§7 `THREEBEERS_ALLOW_SIGNUP` can close it, but the default is open).
 
 - **Permission:** already logged in → redirect to `/`.
 - **Error:** CSRF failure → 400.
+- **Throttle:** repeated misses block the username — the form answers "Too
+  many attempts. Try again later." until the window rolls past them. The
+  counters are per username and in-process (a restart clears them, which only
+  loosens the throttle); every username misses alike, existing or not, so the
+  answer reveals nothing about which usernames exist. There is no per-IP
+  counter: behind the TLS proxy every request carries the proxy's address, so
+  a per-IP limit would lock out the whole instance.
 
 **Exit:** logged in.
 

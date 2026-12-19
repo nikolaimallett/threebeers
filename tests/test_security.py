@@ -4,6 +4,9 @@ from datetime import datetime
 from fastapi.testclient import TestClient
 
 from app.security import (
+    LOGIN_FAILURE_WINDOW,
+    LOGIN_MAX_FAILURES,
+    LoginThrottle,
     hash_password,
     issue_csrf_token,
     verify_csrf_token,
@@ -152,3 +155,71 @@ def test_anonymous_csrf_tokens_are_per_visitor(app, extract_csrf):
         follow_redirects=False,
     )
     assert response.status_code == 200
+
+
+# --- login throttling --------------------------------------------------------------------
+
+
+class _FakeClock:
+    """A monotonic clock the test rolls by hand."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_throttle_blocks_after_the_limit():
+    throttle = LoginThrottle(clock=_FakeClock())
+    for _ in range(LOGIN_MAX_FAILURES):
+        throttle.record_failure("tester")
+    assert throttle.blocked("tester")
+
+
+def test_throttle_does_not_block_below_the_limit():
+    throttle = LoginThrottle(clock=_FakeClock())
+    for _ in range(LOGIN_MAX_FAILURES - 1):
+        throttle.record_failure("tester")
+    assert not throttle.blocked("tester")
+
+
+def test_throttle_unblocks_when_the_window_rolls_past():
+    clock = _FakeClock()
+    throttle = LoginThrottle(clock=clock)
+    for _ in range(LOGIN_MAX_FAILURES):
+        throttle.record_failure("tester")
+    assert throttle.blocked("tester")
+    clock.now = LOGIN_FAILURE_WINDOW.total_seconds() + 1
+    assert not throttle.blocked("tester")
+
+
+def test_throttle_window_starts_at_the_first_miss():
+    # The block is bounded: the window is the one that started at the first
+    # miss, and poking a blocked username does not extend it.
+    clock = _FakeClock()
+    throttle = LoginThrottle(clock=clock)
+    for _ in range(LOGIN_MAX_FAILURES):
+        throttle.record_failure("tester")  # all at t=0: the window starts here
+    assert throttle.blocked("tester")
+    clock.now = 10 * 60
+    throttle.record_failure("tester")  # a poke inside the live window stacks
+    assert throttle.blocked("tester")
+    clock.now = LOGIN_FAILURE_WINDOW.total_seconds() + 1
+    assert not throttle.blocked("tester")  # first miss + window: lifted
+
+
+def test_throttle_reset_clears_the_counter():
+    throttle = LoginThrottle(clock=_FakeClock())
+    for _ in range(LOGIN_MAX_FAILURES):
+        throttle.record_failure("tester")
+    throttle.reset("tester")
+    assert not throttle.blocked("tester")
+
+
+def test_throttle_counters_are_per_username():
+    throttle = LoginThrottle(clock=_FakeClock())
+    for _ in range(LOGIN_MAX_FAILURES):
+        throttle.record_failure("tester")
+    assert throttle.blocked("tester")
+    assert not throttle.blocked("other")

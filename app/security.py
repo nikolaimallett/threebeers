@@ -1,8 +1,11 @@
-"""Password hashing, server-side sessions, and CSRF (design.md §4, §7, §10)."""
+"""Password hashing, server-side sessions, CSRF, and login throttling
+(design.md §4, §7, §10)."""
 
 import hashlib
 import hmac
 import secrets
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 from argon2 import PasswordHasher, Type
@@ -206,3 +209,90 @@ def set_anonymous_csrf_cookie(response: Response, binding: str, *, secure: bool)
         samesite="lax",
         path="/",
     )
+
+
+# --- login throttling ---------------------------------------------------------------
+# Failed-login counters per username, in-process (design.md §7: one container, no
+# background tasks): a username that misses too many times inside the window waits
+# out the rest of it. The counters live in memory — a restart clears them, which
+# only loosens the throttle, never locks anyone out.
+#
+# There is no per-IP counter on purpose: the documented deployment reaches the app
+# through a reverse proxy (design.md §7, README), so the direct peer is the proxy
+# for every request — a per-IP limit would lock out the whole instance and hand
+# anyone on the internet a lockout DoS. With a handful of accounts, the per-
+# username limit stops spraying too: every username misses or not, the counters
+# answer alike, so nothing reveals which ones exist.
+
+
+LOGIN_MAX_FAILURES = 5
+LOGIN_FAILURE_WINDOW = timedelta(minutes=15)
+
+# A spray of unknown usernames must not grow the counters without bound; the
+# expired ones are dropped once the tracked keys pile up past this.
+_LOGIN_TRACKED_LIMIT = 512
+
+
+def _window_seconds() -> float:
+    """The window in seconds, read at call time so the constants stay the one
+    source of truth."""
+    return LOGIN_FAILURE_WINDOW.total_seconds()
+
+
+class LoginThrottle:
+    """Failed-login counters per normalized username.
+
+    A username that misses `LOGIN_MAX_FAILURES` times inside the window is
+    blocked until the window that started at its first miss rolls past; a
+    success resets its counter. The window never extends while it is live —
+    a blocked username cannot be kept blocked by poking it, so the lockout is
+    bounded. The clock is injectable so tests can roll the window."""
+
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        # username -> (window start, misses inside the window)
+        self._failures: dict[str, tuple[float, int]] = {}
+
+    def blocked(self, username: str) -> bool:
+        """True while the username has missed too many times inside the
+        window."""
+        entry = self._failures.get(username)
+        if entry is None:
+            return False
+        start, misses = entry
+        if self._clock() - start >= _window_seconds():
+            # The window rolled past: the counter is gone.
+            self._failures.pop(username, None)
+            return False
+        return misses >= LOGIN_MAX_FAILURES
+
+    def record_failure(self, username: str) -> None:
+        """Count a miss. A miss inside the live window stacks; the first miss
+        (or the first after the window rolled) starts a new one."""
+        now = self._clock()
+        window = _window_seconds()
+        entry = self._failures.get(username)
+        if entry is not None and now - entry[0] < window:
+            self._failures[username] = (entry[0], entry[1] + 1)
+        else:
+            self._failures[username] = (now, 1)
+        if len(self._failures) > _LOGIN_TRACKED_LIMIT:
+            self._forget_expired(now, window)
+
+    def reset(self, username: str) -> None:
+        """A success clears the username's counter."""
+        self._failures.pop(username, None)
+
+    def reset_all(self) -> None:
+        """Clear every counter (the test suite; nothing else needs it)."""
+        self._failures.clear()
+
+    def _forget_expired(self, now: float, window: float) -> None:
+        self._failures = {
+            username: entry
+            for username, entry in self._failures.items()
+            if now - entry[0] < window
+        }
+
+
+login_throttle = LoginThrottle()
