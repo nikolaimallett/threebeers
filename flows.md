@@ -694,5 +694,3 @@ the note then.
   a number and works with JS disabled ([Check-in](#check-in-m1); `design.md` §4). A slider
   collides with that line: a native range input posts without JS, but showing the live value
   needs JS. Revisit the contract when doing it.
-- **Add buttons on the Drinks and Producers index pages.** The "add a drink" / "add a producer"
-  links exist only in the empty state today; both pages should always offer creation.

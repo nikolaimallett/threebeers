@@ -5,6 +5,8 @@
 {% block content %}
 <h1>Drinks</h1>
 
+<p><a href="/drinks/new">Add a drink</a></p>
+
 {% if tag %}
 <p>Tag: {{ tag }} · <a href="/drinks">Clear</a></p>
 {% endif %}
@@ -22,6 +24,6 @@
 {% elif tag %}
 <p>No drinks tagged {{ tag }}.</p>
 {% else %}
-<p>No drinks yet. <a href="/drinks/new">Add a drink</a>.</p>
+<p>No drinks yet.</p>
 {% endif %}
 {% endblock %}

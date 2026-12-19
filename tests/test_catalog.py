@@ -1224,6 +1224,17 @@ def test_drinks_index_empty(client):
     response = client.get("/drinks")
     assert response.status_code == 200
     assert "No drinks yet." in response.text
+    assert '<a href="/drinks/new">Add a drink</a>' in response.text
+
+
+def test_drinks_index_offers_creation_when_not_empty(client, db):
+    # The creation affordance is always present, not just in the empty state.
+    producer = _make_producer(db)
+    _make_drink(db, producer, "Test Beer")
+    response = client.get("/drinks")
+    assert response.status_code == 200
+    assert "Test Beer" in response.text  # the list rendered
+    assert '<a href="/drinks/new">Add a drink</a>' in response.text
 
 
 def test_drinks_index_filters_by_tag(client, db):
@@ -1326,6 +1337,16 @@ def test_producers_index_empty(client):
     response = client.get("/producers")
     assert response.status_code == 200
     assert "No producers yet." in response.text
+    assert '<a href="/producers/new">Add a producer</a>' in response.text
+
+
+def test_producers_index_offers_creation_when_not_empty(client, db):
+    # The creation affordance is always present, not just in the empty state.
+    _make_producer(db, "Test Brewery")
+    response = client.get("/producers")
+    assert response.status_code == 200
+    assert "Test Brewery" in response.text  # the list rendered
+    assert '<a href="/producers/new">Add a producer</a>' in response.text
 
 
 def test_producer_detail_lists_drinks(signed_up_client, db, create_producer):
