@@ -203,7 +203,10 @@ a drink page · the first-run CTA.
      steps; **0 is the valid floor** (0 = "didn't like it"). Stored doubled as an integer 0–10
      (`design.md` §4). Shown as a **number** (e.g. "3.5") — no star widget, works with JS disabled.
    - **Note** (optional) — free text.
-   - **Venue** (optional) — free text.
+   - **Venue** (optional) — free text with a typeahead: the venues logged
+     before are suggested as it is typed (the person's own only, most recent
+     first); any name is still accepted. The suggestions need the server —
+     offline, the field works as plain text.
 2. Drink picker: type → search the **local catalog (FTS5)** first, then **(if online) the server**;
    merge results, **local wins on id**. Pick a drink, or choose **"Create this drink"** when nothing
    matches. **No-JS:** the picker degrades to a plain text input; on submit the server resolves the

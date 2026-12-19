@@ -260,6 +260,11 @@ account.**
 - `GET /checkins/new` — check-in form (M1): drink picker with JS, plain text
   input without; `POST /checkins/new` submits it (HTML; works with JS
   disabled). The PWA's offline batch path is `POST /api/checkins`.
+- `GET /checkins/venues?q=` — venue suggestions for the check-in form: the
+  requester's own past venues containing the query, most recently used first,
+  as JSON (capped at 20). Check-ins are self-only, so the list never carries
+  another user's venues; anonymous is `401`. A venue is free text, not a row —
+  the list suggests, the field still accepts any name.
 - `GET /producers/new`, `GET /drinks/new` — creation form pages (M1).
 - `POST /drinks/new`, `POST /producers/new` — create drink / producer.
 - `GET /drinks/{id}/edit`, `GET /producers/{id}/edit` — edit form pages, pre-filled with the

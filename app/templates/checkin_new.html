@@ -34,7 +34,8 @@
 
   <label class="field">
     <span>Venue <small>(optional)</small></span>
-    <input type="text" name="venue" value="{{ venue }}">
+    <input type="text" name="venue" id="venue-search" value="{{ venue }}" autocomplete="off">
+    <div id="venue-suggestions"></div>
   </label>
 
   <button type="submit">Log it</button>
@@ -43,6 +44,7 @@
 <script src="/static/js/offline/catalog.js" defer></script>
 <script src="/static/js/picker.js" defer></script>
 <script src="/static/js/checkin_picker.js" defer></script>
+<script src="/static/js/venue_picker.js" defer></script>
 <script src="/static/js/offline/offline_sync.js" defer></script>
 <script src="/static/js/offline/offline_forms.js" defer></script>
 {% endblock %}

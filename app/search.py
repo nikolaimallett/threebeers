@@ -151,7 +151,7 @@ def _search_fts(db: Session, query: str, category: str | None, tag: str | None) 
 def _search_like(
     db: Session, normalized: str, category: str | None, tag: str | None
 ) -> SearchResults:
-    pattern = "%" + _escape_like(normalized) + "%"
+    pattern = "%" + escape_like(normalized) + "%"
     params: dict = {"pattern": pattern, "limit": RESULT_LIMIT}
     category_clause = ""
     if category:
@@ -202,7 +202,7 @@ def _search_like(
     )
 
 
-def _escape_like(value: str) -> str:
+def escape_like(value: str) -> str:
     """Escape the LIKE wildcards so a literal query matches literally."""
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
@@ -214,7 +214,7 @@ def search_tags(db: Session, query: str) -> list[Tag]:
     normalized = normalize_name(query)
     if not normalized:
         return []
-    pattern = "%" + _escape_like(normalized) + "%"
+    pattern = "%" + escape_like(normalized) + "%"
     return list(
         db.scalars(
             select(Tag)

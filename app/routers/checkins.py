@@ -1,5 +1,6 @@
-"""Check-in routes (M1): the check-in form, its drink picker, the check-in
-detail page, and soft delete (flows.md: check-in / check-in detail).
+"""Check-in routes (M1): the check-in form, its drink picker and venue
+suggestions, the check-in detail page, and soft delete (flows.md: check-in /
+check-in detail).
 
 The form works with JS disabled: the drink field is a plain text input that
 the server resolves to a unique drink; JS layers the picker on top.
@@ -15,7 +16,7 @@ from fastapi import (
     Request,
     Response,
 )
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy.orm import Session
 
 from app.catalog import normalize_name
@@ -24,6 +25,7 @@ from app.checkins import (
     rating_to_stored,
     soft_delete_checkin,
     validate_rating,
+    venue_suggestions,
 )
 from app.db import get_db
 from app.models import Checkin, Drink, User
@@ -113,6 +115,21 @@ def checkin_pick(request: Request, db: Session = Depends(get_db), q: str = ""):
         ],
         "create_url": create_url,
     }
+
+
+@router.get("/checkins/venues")
+def checkin_venues(request: Request, db: Session = Depends(get_db), q: str = ""):
+    """Venue suggestions for the check-in form: the requester's own past
+    venues, most recently used first (flows.md: check-in). Check-ins are
+    self-only, so the list never carries another user's venues. The endpoint
+    answers JSON, so it answers JSON errors too — the page-based error
+    renderer would hand an anonymous caller's fetch an HTML page."""
+    user = get_current_user(request, db)
+    if user is None:
+        return JSONResponse(
+            {"detail": "Log in to use the venue suggestions."}, status_code=401
+        )
+    return {"venues": venue_suggestions(db, user.id, q)}
 
 
 @router.post("/checkins/new")
