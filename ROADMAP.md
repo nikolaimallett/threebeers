@@ -1,9 +1,71 @@
 # Roadmap
 
-Planned work beyond the current release. **0.3.1** is cut (the bugfix
-release); the items below are the **0.4.0** scope.
+Planned work beyond the current release. **0.4.0** is cut (the catalog
+release); the items below are the **0.5.0** scope — the rest of the shelf
+after the 0.4.0 work landed.
 
-## 0.4.0
+## 0.5.0
+
+The shelf, cleaned out: the pickers' DOMParser merge and the
+`offline_sync.js` split (refactors from the 0.3.1 review), venue suggestions
+on the check-in form, and login rate-limiting. The release also carries the
+catalog work that landed after 0.4.0 without its own scope section — drink
+and producer editing, catalog/timeline filtering by tag, and the tags page.
+
+### 1. Pickers: merge results as data, not DOM — landed
+
+The three form pickers fetched an HTML partial and re-parsed it with
+`DOMParser` just to merge the local and server rows by id. The pick endpoints
+now answer JSON rows, a shared `picker.js` carries the escape, the guarded
+local search, the merge, and the debounced trigger, and each picker renders
+once. The pick partials are gone. design.md §5 records the endpoint shape.
+
+### 2. Split offline_sync.js — landed
+
+Queueing, flushing, and the queued/stuck surface stayed in `offline_sync.js`,
+which exposes what the forms need; the form wiring (the submit handlers, the
+redirects, the error slots, the outbox-to-form filling) moved to
+`offline_forms.js`, which waits for the queue's database before it wires. The
+surface is unchanged — the queued/stuck copy still renders on load, offline
+or not, before any flush.
+
+### 3. Venue suggestions on the check-in form — landed
+
+The venue field was free text with nothing to reuse: every check-in at the
+same place re-typed the name. It now suggests the venues the person has
+logged before — their own only (check-ins are self-only), most recently used
+first, case-insensitive substring — from `GET /checkins/venues`, with the
+typeahead in `venue_picker.js` on the shared picker module. Any name is still
+accepted; the suggestions need the server, and offline the field works as
+plain text. design.md §5 and flows.md record it.
+
+### 4. Login rate-limiting — landed
+
+Five misses inside a fifteen-minute window block the username — in-process
+counters per normalized username (a restart clears them, which only loosens
+the throttle), answered before any password work, identical for existing and
+unknown usernames so nothing reveals which exist. There is no per-IP counter:
+behind the documented TLS proxy every request carries the proxy's address, so
+a per-IP limit would let anyone lock out the whole instance. flows.md records
+the variant.
+
+## Also on the shelf (not committed scope)
+
+- The rating slider and changing a drink's producer — deferred decisions
+  (flows.md); the slider collides with the no-JS contract, and the producer
+  move was deferred again when the edit form landed.
+- Offline venue suggestions — the local catalog would need to carry venues (a
+  snapshot schema bump); the server-side typeahead covers the need for now.
+- Container-as-root — deliberate for a minimal single-container setup
+  (Dockerfile + README), kept.
+- The snapshot watermark on merges — there is no merge tool yet; design.md §9
+  records what the M4 merge tool owes (a merge must move the watermark, or
+  the offline catalog keeps replaced rows).
+
+The next scope after 0.5.0 is **M4 — Community** (design.md §9): follows, the
+feed, the merge admin tool, and the Untappd import.
+
+## 0.4.0 (shipped)
 
 ### 1. Remove the photo feature — landed
 
@@ -102,17 +164,3 @@ beers "hoppy" — so the catalog can be sliced by taste, not just by style.
 
 **Deferred:** filtering the catalog / timeline by tag — wanted, but not in the
 first tags cut (see the shelf below).
-
-## Also on the shelf (not committed scope)
-
-Deferred, available whenever: editing a drink or a producer — the catalog
-only supports creation today; filtering the catalog / timeline by drink tag
-(wanted; the first tags cut only creates, attaches, and displays); a dedicated
-tags page (the drink form is the only management surface until then);
-suggesting existing locations for a check-in's venue — search-like
-suggestions with free text for a new one, so a new location needs no full
-add-a-location page. From the
-0.3.1 review: the double `get_session` per request, the `checkin_entries` N+1,
-the picker's DOMParser merge, splitting `offline_sync.js`; plus the
-out-of-scope notes (login rate-limiting, snapshot watermark not moving on
-merges, container-as-root).

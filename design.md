@@ -494,6 +494,14 @@ follows (online-only; follower/following lists login-only) · feed (widen timeli
 self) · merge admin tool (auto-listed worklist, detected duplicates only) · Untappd import (JSON +
 CSV).
 
+> The merge tool owes the snapshot its watermark: a merge sets `merged_into`
+> and touches no timestamp, while the watermark reads `created_at`/`updated_at`
+> — unless the merge stamps one (or the watermark query accounts for merged
+> rows), the snapshot is not rebuilt and the offline catalog keeps the replaced
+> row until some other write moves the watermark. The delta owes the matching
+> `merged` op that takes the row back out of the local copy; only `upsert` is
+> reachable today (§5).
+
 **M5 — Barcode + external sources**
 barcode scanning (vendored JS lib) · external-source proxy (Open Food Facts / TTB COLA / OpenBeerDB —
 to be evaluated) · provenance fields on drinks/producers (`barcode`, `source`, `external_id`) ·
