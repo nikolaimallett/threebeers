@@ -367,5 +367,7 @@ def test_checkin_pick_finds_partial_name(migrated_app, migrated_client):
     with migrated_app.state.session_factory() as db:
         _seed_catalog(db, producer_name="Miller Brewing", drink_name="Miller Lite")
     response = migrated_client.get("/checkins/pick", params={"q": "mill"})
-    assert "Miller Lite" in response.text
-    assert "No matches." not in response.text
+    body = response.json()
+    names = [drink["name"] for drink in body["drinks"]]
+    assert "Miller Lite" in names
+    assert body["create_url"] is None

@@ -312,25 +312,36 @@ def test_checkin_create_merged_drink_id(signed_up_client, db, drink, extract_csr
 # --- the drink picker -------------------------------------------------------------------
 
 
-def test_checkin_pick_renders_drinks(client, drink):
-    # Public: the picker serves catalog data, like /search.
+def test_checkin_pick_returns_drink_rows(client, drink):
+    # Public: the picker serves catalog data, like /search. The rows answer
+    # as JSON — the picker merges local and server rows itself.
     response = client.get("/checkins/pick", params={"q": "test"})
     assert response.status_code == 200
-    assert f'data-drink-id="{drink.id}"' in response.text
-    assert "Test Beer — Test Brewery, beer" in response.text
+    assert response.json() == {
+        "drinks": [
+            {
+                "id": drink.id,
+                "name": "Test Beer",
+                "producer_name": "Test Brewery",
+                "category": "beer",
+            }
+        ],
+        "create_url": None,
+    }
 
 
-def test_checkin_pick_no_matches_shows_create_link(client):
+def test_checkin_pick_no_matches_offers_create_handoff(client):
     response = client.get("/checkins/pick", params={"q": "zzz"})
     assert response.status_code == 200
-    assert "No matches." in response.text
-    assert 'href="/drinks/new?name=zzz&amp;return_to=/checkins/new"' in response.text
+    body = response.json()
+    assert body["drinks"] == []
+    assert body["create_url"] == "/drinks/new?name=zzz&return_to=/checkins/new"
 
 
 def test_checkin_pick_empty_query(client):
     response = client.get("/checkins/pick")
     assert response.status_code == 200
-    assert response.text.strip() == ""
+    assert response.json() == {"drinks": [], "create_url": None}
 
 
 def test_checkin_pick_capped(client, db, producer):
@@ -348,7 +359,7 @@ def test_checkin_pick_capped(client, db, producer):
         )
     db.commit()
     response = client.get("/checkins/pick", params={"q": "bulk"})
-    assert response.text.count("data-drink-id") == 10
+    assert len(response.json()["drinks"]) == 10
 
 
 # --- check-in detail ---------------------------------------------------------------------

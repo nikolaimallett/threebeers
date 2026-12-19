@@ -94,16 +94,25 @@ def checkin_form(request: Request, db: Session = Depends(get_db), drink_id: str 
 @router.get("/checkins/pick")
 def checkin_pick(request: Request, db: Session = Depends(get_db), q: str = ""):
     """Picker results for the check-in form: the same search engine as
-    /search (flows.md: search — surface 2), drinks only, as a fragment."""
+    /search (flows.md: search — surface 2), drinks only, as JSON. The picker
+    merges the local and server rows itself (design.md §6 — local wins on
+    id), so the endpoint answers rows, not markup."""
     results = search_catalog(db, q)
     create_url = None
     if results.queried and not results.drinks:
         create_url = _create_drink_url(q)
-    return request.app.state.templates.TemplateResponse(
-        request,
-        "partials/checkin_pick_partial.html",
-        {"drinks": results.drinks[:PICK_LIMIT], "create_url": create_url},
-    )
+    return {
+        "drinks": [
+            {
+                "id": drink.id,
+                "name": drink.name,
+                "producer_name": drink.producer_name,
+                "category": drink.category,
+            }
+            for drink in results.drinks[:PICK_LIMIT]
+        ],
+        "create_url": create_url,
+    }
 
 
 @router.post("/checkins/new")

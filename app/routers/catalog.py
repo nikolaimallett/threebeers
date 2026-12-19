@@ -307,24 +307,27 @@ def producer_edit(
 @router.get("/producers/pick")
 def producers_pick(request: Request, db: Session = Depends(get_db), q: str = ""):
     """Picker results for the drink form: the same search engine as
-    /search, producers only, as a fragment (flows.md: create drink)."""
+    /search, producers only, as JSON (flows.md: create drink). The picker
+    merges the local and server rows itself (design.md §6 — local wins on
+    id), so the endpoint answers rows, not markup."""
     results = search_catalog(db, q)
-    return request.app.state.templates.TemplateResponse(
-        request,
-        "partials/producer_pick_partial.html",
-        {"producers": results.producers[:PICK_LIMIT]},
-    )
+    return {
+        "producers": [
+            {"id": producer.id, "name": producer.name, "kind": producer.kind}
+            for producer in results.producers[:PICK_LIMIT]
+        ]
+    }
 
 
 @router.get("/tags/pick")
 def tags_pick(request: Request, db: Session = Depends(get_db), q: str = ""):
     """Suggestion results for the drink form's tags field: existing tags
-    whose names contain the query, as a fragment (flows.md: create drink)."""
-    return request.app.state.templates.TemplateResponse(
-        request,
-        "partials/tag_pick_partial.html",
-        {"tags": search_tags(db, q)[:PICK_LIMIT]},
-    )
+    whose names contain the query, as JSON (flows.md: create drink). The
+    picker merges the local and server rows itself, so the endpoint answers
+    rows, not markup."""
+    return {
+        "tags": [{"id": tag.id, "name": tag.name} for tag in search_tags(db, q)[:PICK_LIMIT]]
+    }
 
 
 @router.get("/tags")

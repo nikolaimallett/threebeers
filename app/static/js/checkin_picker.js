@@ -3,66 +3,16 @@
 // server when online, and merges the two with local winning on id
 // (design.md §6). Picking a result sets the hidden drink_id. Without JS the
 // form's plain drink_name text input is the fallback — this file is
-// enhancement only.
+// enhancement only, and the shared pieces live in picker.js.
 (function () {
   const search = document.getElementById("drink-search");
   const drinkId = document.getElementById("drink-id");
   const results = document.getElementById("pick-results");
-  if (!search || !drinkId || !results) {
+  if (!search || !drinkId || !results || !window.picker) {
     return;
   }
 
-  let timer = null;
-  let sequence = 0;
-
-  // The offline sync answers a drink error in the form under #drink-error
-  // (server- or client-rendered); a changed drink field makes it stale, so
-  // it goes with the change.
-  function clearDrinkError() {
-    const error = document.getElementById("drink-error");
-    if (error) {
-      error.remove();
-    }
-  }
-
-  search.addEventListener("input", function () {
-    // Editing invalidates a previous pick; the server falls back to
-    // resolving drink_name.
-    drinkId.value = "";
-    clearDrinkError();
-    clearTimeout(timer);
-    timer = setTimeout(searchCatalog, 300);
-  });
-
-  // The local catalog answers through the worker, online or not; it is absent
-  // on a first run before any snapshot has arrived, and a failed search must
-  // not take the picker down with it. A half-updated shell can carry an old
-  // catalog.js without this picker's method — the guard checks the method
-  // itself, so a missing one means no local rows, not a dead search.
-  function localSearch(query) {
-    if (
-      !window.catalog ||
-      typeof window.catalog.searchDrinks !== "function" ||
-      !window.catalog.isReady()
-    ) {
-      return Promise.resolve([]);
-    }
-    return window.catalog.searchDrinks(query).catch(function () {
-      return [];
-    });
-  }
-
-  function escapeHtml(value) {
-    const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
-    return String(value == null ? "" : value).replace(
-      /[&<>"']/g,
-      function (char) {
-        return entities[char];
-      }
-    );
-  }
-
-  // The same markup the server's pick partial renders, so a pick behaves
+  // The same markup the server's pick rows carry, so a pick behaves
   // identically wherever the row came from.
   function pickHtml(rows) {
     if (!rows.length) {
@@ -74,11 +24,11 @@
           row.name + " — " + (row.producer_name || "") + ", " + (row.category || "");
         return (
           '<li><button type="button" data-drink-id="' +
-          escapeHtml(row.id) +
+          window.picker.escapeHtml(row.id) +
           '" data-drink-name="' +
-          escapeHtml(row.name) +
+          window.picker.escapeHtml(row.name) +
           '">' +
-          escapeHtml(label) +
+          window.picker.escapeHtml(label) +
           "</button></li>"
         );
       })
@@ -87,7 +37,9 @@
   }
 
   // The same handoff the server offers when nothing matched: the drink
-  // creation form, pre-filled, returning here with the drink chosen.
+  // creation form, pre-filled, returning here with the drink chosen. Used on
+  // the offline path, where the server does not answer; the online path uses
+  // the create_url the server sends.
   function noMatchesHtml(query) {
     const url =
       "/drinks/new?name=" +
@@ -96,41 +48,33 @@
     return '<p>No matches. <a href="' + url + '">Create this drink</a></p>';
   }
 
-  // Merge local and server picks: local wins on id (design.md §6). When
-  // nothing matched anywhere, the typing search offers the create hand-off
-  // itself; the on-load search stays quiet, because a re-rendered form
-  // already carries the server's hint (flows.md: check-in).
-  function mergePicks(localHtml, serverHtml, onLoad) {
-    const parser = new DOMParser();
-    const localDoc = parser.parseFromString("<body>" + localHtml + "</body>", "text/html");
-    const serverDoc = parser.parseFromString("<body>" + serverHtml + "</body>", "text/html");
-    const seen = {};
-    const items = [];
-    [localDoc, serverDoc].forEach(function (doc) {
-      doc.querySelectorAll("li").forEach(function (item) {
-        const button = item.querySelector("[data-drink-id]");
-        const id = button && button.getAttribute("data-drink-id");
-        if (!id || seen[id]) {
-          return;
-        }
-        seen[id] = true;
-        items.push(item.outerHTML);
-      });
-    });
-    if (items.length) {
-      return '<ul class="pick-results">' + items.join("") + "</ul>";
-    }
-    if (onLoad) {
-      return "";
-    }
-    const message = serverDoc.querySelector("p");
-    return message ? message.outerHTML : noMatchesHtml(search.value);
+  // The server's handoff, as the no-match message.
+  function createHandoffHtml(url) {
+    return '<p>No matches. <a href="' + window.picker.escapeHtml(url) + '">Create this drink</a></p>';
   }
 
-  function searchCatalog(onLoad) {
+  // The drink field's error slot: the offline sync answers a drink error in
+  // the form under #drink-error (server- or client-rendered); a changed drink
+  // field makes it stale, so it goes with the change.
+  function clearDrinkError() {
+    const error = document.getElementById("drink-error");
+    if (error) {
+      error.remove();
+    }
+  }
+
+  const runner = window.picker.runLatest(searchCatalog, 300);
+
+  search.addEventListener("input", function () {
+    // Editing invalidates a previous pick; the server falls back to
+    // resolving drink_name.
+    drinkId.value = "";
+    clearDrinkError();
+    runner.trigger();
+  });
+
+  function searchCatalog(run, onLoad) {
     const query = search.value.trim();
-    sequence += 1;
-    const requested = sequence;
     if (!query) {
       results.innerHTML = "";
       return;
@@ -138,11 +82,11 @@
 
     // The local catalog answers through the worker (asynchronously); the
     // server may add more when online. Local wins on id.
-    const localRows = localSearch(query);
+    const localRows = window.picker.localSearch("searchDrinks", query);
 
     if (!navigator.onLine) {
       localRows.then(function (rows) {
-        if (requested !== sequence) {
+        if (!runner.isCurrent(run)) {
           return;
         }
         const local = pickHtml(rows);
@@ -156,7 +100,7 @@
     // Show the local rows when they arrive; the server may add more.
     localRows.then(function (rows) {
       const local = pickHtml(rows);
-      if (requested === sequence && local) {
+      if (runner.isCurrent(run) && local) {
         results.innerHTML = local;
       }
     });
@@ -166,31 +110,50 @@
         if (!response.ok) {
           throw new Error("the server did not answer");
         }
-        return response.text();
+        return response.json();
       })
-      .then(function (html) {
+      .then(function (data) {
         // A newer keystroke may have won the race; only the latest result
         // may be shown.
-        if (requested !== sequence) {
+        if (!runner.isCurrent(run)) {
           return;
         }
         return localRows.then(function (rows) {
-          if (requested === sequence) {
-            results.innerHTML = mergePicks(pickHtml(rows), html, onLoad);
+          if (!runner.isCurrent(run)) {
+            return;
           }
+          const merged = window.picker.mergeByKey(rows, data.drinks || [], function (row) {
+            return row.id;
+          });
+          if (merged.length) {
+            results.innerHTML = pickHtml(merged);
+            return;
+          }
+          // Nothing matched anywhere. The on-load search stays quiet,
+          // because a re-rendered form already carries the server's hint
+          // (flows.md: check-in); the typing search offers the create
+          // hand-off itself.
+          if (onLoad) {
+            results.innerHTML = "";
+            return;
+          }
+          results.innerHTML = data.create_url
+            ? createHandoffHtml(data.create_url)
+            : noMatchesHtml(query);
         });
       })
       .catch(function () {
         // The server is unreachable or refused: the local rows (if any)
         // stand; the form's drink_name fallback still resolves a typed name
         // on submit.
-        if (requested === sequence) {
-          localRows.then(function (rows) {
-            if (requested === sequence) {
-              results.innerHTML = pickHtml(rows);
-            }
-          });
+        if (!runner.isCurrent(run)) {
+          return;
         }
+        localRows.then(function (rows) {
+          if (runner.isCurrent(run)) {
+            results.innerHTML = pickHtml(rows);
+          }
+        });
       });
   }
 
@@ -201,8 +164,7 @@
     }
     // A pick ends the search: cancel the pending debounce and drop any
     // in-flight response, so stale results cannot reappear over it.
-    clearTimeout(timer);
-    sequence += 1;
+    runner.invalidate();
     drinkId.value = item.getAttribute("data-drink-id");
     search.value = item.getAttribute("data-drink-name");
     results.innerHTML = "";
@@ -215,6 +177,6 @@
   // hand-off for a name that matched nothing, so this search surfaces matches
   // and stays quiet otherwise rather than repeating the hint.
   if (search.value.trim() && !drinkId.value) {
-    searchCatalog(true);
+    runner.runNow(true);
   }
 })();

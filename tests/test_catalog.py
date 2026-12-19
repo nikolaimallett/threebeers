@@ -701,15 +701,15 @@ def test_tags_pick(signed_up_client, db):
     db.commit()
     response = signed_up_client.get("/tags/pick", params={"q": "semis"})
     assert response.status_code == 200
-    assert 'data-tag-name="Semisweet"' in response.text
-    # The fragment renders no page furniture.
-    assert "<html" not in response.text
+    tags = response.json()["tags"]
+    assert len(tags) == 1
+    assert tags[0]["name"] == "Semisweet"
 
 
 def test_tags_pick_no_matches(signed_up_client):
     response = signed_up_client.get("/tags/pick", params={"q": "zzzz-nope"})
     assert response.status_code == 200
-    assert "data-tag-name" not in response.text
+    assert response.json()["tags"] == []
 
 
 def test_drink_detail_shows_tags(signed_up_client, db, extract_csrf, create_producer):
@@ -928,16 +928,16 @@ def test_producers_pick(signed_up_client, create_producer):
     producer = create_producer(name="Pickme Brewery")
     response = signed_up_client.get("/producers/pick", params={"q": "pickme"})
     assert response.status_code == 200
-    assert f'data-producer-id="{producer.id}"' in response.text
-    assert "Pickme Brewery" in response.text
-    # The fragment renders no page furniture.
-    assert "<html" not in response.text
+    producers = response.json()["producers"]
+    assert len(producers) == 1
+    assert producers[0]["id"] == producer.id
+    assert producers[0]["name"] == "Pickme Brewery"
 
 
 def test_producers_pick_no_matches(signed_up_client):
     response = signed_up_client.get("/producers/pick", params={"q": "zzzz-nope"})
     assert response.status_code == 200
-    assert "data-producer-id" not in response.text
+    assert response.json()["producers"] == []
 
 
 def test_drink_create_return_to_checkin(signed_up_client, db, extract_csrf, create_producer):

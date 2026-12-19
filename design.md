@@ -235,11 +235,13 @@ account.**
   tables; the migration skips them when the SQLite build lacks FTS5, and search then runs on the
   LIKE fallback. Results are capped at 100 per section.
 - `GET /checkins/pick?q=` — drink-picker results for the check-in form: the same search engine,
-  drinks only, as a fragment (capped at 10).
+  drinks only, as JSON (capped at 10), plus the drink-creation handoff URL when nothing matched.
+  The picker merges the local and server rows itself, local winning on id (design.md §6).
 - `GET /producers/pick?q=` — producer-picker results for the drink form: the same search engine,
-  producers only, as a fragment (capped at 10).
+  producers only, as JSON (capped at 10); the picker merges the rows itself, local winning on id.
 - `GET /tags/pick?q=` — tag suggestions for the drink form's tags field: existing tags whose
-  names contain the query, as a fragment (capped at 10).
+  names contain the query, as JSON (capped at 10); the picker merges the rows itself, one entry
+  per name.
 - `GET /tags` — the tags page: every tag with its count of live drinks, most-used first; each tag
   links to the tag-filtered drinks index.
 - `GET /manifest.webmanifest` — the PWA manifest (§8), served from the root so its install
