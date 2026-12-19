@@ -32,6 +32,7 @@ from app.routers.users import router as users_router
 from app.security import (
     SESSION_COOKIE_NAME,
     SESSION_USER_STATE_KEY,
+    csrf_binding,
     get_session,
     issue_csrf_token,
     set_session_cookie,
@@ -114,14 +115,15 @@ def create_app() -> FastAPI:
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
     # Every template can call {{ csrf_token() }} for a fresh hidden form field,
-    # bound to the requesting session ("" when anonymous): the token must not
-    # verify on a different session, so the global reads the request out of the
-    # template context — every render passes it.
+    # bound to the requesting session — or, on the anonymous forms, to the
+    # visitor's anonymous cookie: the token must not verify on a different
+    # caller, so the global reads the request out of the template context —
+    # every render passes it.
     @pass_context
     def csrf_token(context: dict) -> str:
         request = context.get("request")
-        session_id = request.cookies.get(SESSION_COOKIE_NAME, "") if request is not None else ""
-        return issue_csrf_token(session_id)
+        binding = csrf_binding(request) if request is not None else ""
+        return issue_csrf_token(binding)
 
     templates.env.globals["csrf_token"] = csrf_token
     # {{ checkin.rating | format_rating }}: stored half-step int -> displayed

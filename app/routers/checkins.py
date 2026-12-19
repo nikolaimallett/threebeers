@@ -28,7 +28,7 @@ from app.checkins import (
 from app.db import get_db
 from app.models import Checkin, Drink, User
 from app.search import search_catalog
-from app.security import SESSION_COOKIE_NAME, get_current_user, verify_csrf_token
+from app.security import csrf_binding, get_current_user, verify_csrf_token
 from app.util import format_timestamp, is_valid_id, new_id, utcnow_iso
 
 router = APIRouter()
@@ -117,7 +117,7 @@ def checkin_create(
     venue: str = Form(""),
     csrf_token: str = Form(""),
 ):
-    if not verify_csrf_token(csrf_token, request.cookies.get(SESSION_COOKIE_NAME, "")):
+    if not verify_csrf_token(csrf_token, csrf_binding(request)):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
     user = get_current_user(request, db)
@@ -224,7 +224,7 @@ def checkin_delete(
     db: Session = Depends(get_db),
     csrf_token: str = Form(""),
 ):
-    if not verify_csrf_token(csrf_token, request.cookies.get(SESSION_COOKIE_NAME, "")):
+    if not verify_csrf_token(csrf_token, csrf_binding(request)):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
     if not is_valid_id(checkin_id):
         raise HTTPException(status_code=404)

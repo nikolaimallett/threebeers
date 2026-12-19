@@ -108,3 +108,47 @@ def test_anonymous_token_does_not_verify_once_logged_in(app, signed_up_client, e
         "/logout", data={"csrf_token": anonymous}, follow_redirects=False
     )
     assert response.status_code == 400
+
+
+def test_the_form_pages_set_an_anonymous_binding_cookie(app):
+    """The anonymous forms hand the visitor a binding cookie of their own, so
+    their token is bound to a value only their browser holds (design.md §7)."""
+    client = TestClient(app)
+    assert "threebeers_csrf" in client.get("/login").cookies
+    client = TestClient(app)
+    assert "threebeers_csrf" in client.get("/signup").cookies
+
+
+def test_anonymous_csrf_tokens_are_per_visitor(app, extract_csrf):
+    """The login-CSRF attack the binding closes: a token harvested from one
+    anonymous visitor's form does not verify on another's — an auto-submitting
+    third-party form cannot log a victim into the attacker's account."""
+    first = TestClient(app)
+    second = TestClient(app)
+    first_token = extract_csrf(first.get("/login").text)
+    second.get("/login")
+    response = second.post(
+        "/login",
+        data={
+            "username": "whoever",
+            "password": "whatever",
+            "next": "",
+            "csrf_token": first_token,
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 400
+    # The second visitor's own token does verify: invalid credentials re-render
+    # the form (200) rather than answer 400, which is the token's answer.
+    own = extract_csrf(second.get("/login").text)
+    response = second.post(
+        "/login",
+        data={
+            "username": "whoever",
+            "password": "whatever",
+            "next": "",
+            "csrf_token": own,
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 200

@@ -121,28 +121,88 @@ def set_session_cookie(response: Response, session_id: str, *, secure: bool) -> 
 
 
 # --- CSRF -----------------------------------------------------------------------
-# Signed token: <nonce>.<hmac-sha256(secret, session_id + "." + nonce)>, rendered
-# as a hidden form field. Bound to the session that asked for it ("" for an
-# anonymous request — the login and signup forms): a token issued for one
-# session does not verify on another, so one harvested under a login cannot
-# ride a later one. Session ids are UUIDs and nonces hex, so the dot-joined
-# signing input cannot be re-split between the two parts.
+# Signed token: <nonce>.<hmac-sha256(secret, binding + "." + nonce)>, rendered
+# as a hidden form field. The binding is the session that asked for it, or —
+# for the anonymous login and signup forms — a per-visitor random cookie: a
+# token issued for one session or visitor does not verify on another, so one
+# harvested under a login cannot ride a later one, and one harvested from an
+# anonymous form cannot force a login or signup on another visitor. Binding
+# values are UUIDs, hex nonces, or hex cookie values — none carries a dot — so
+# the dot-joined signing input cannot be re-split between the two parts.
 
 
-def _csrf_signature(nonce: str, session_id: str) -> str:
+def _csrf_signature(nonce: str, binding: str) -> str:
     secret = (get_settings().secret_key or "").encode()
-    return hmac.new(secret, f"{session_id}.{nonce}".encode(), hashlib.sha256).hexdigest()
+    return hmac.new(secret, f"{binding}.{nonce}".encode(), hashlib.sha256).hexdigest()
 
 
-def issue_csrf_token(session_id: str) -> str:
-    """A token bound to `session_id` — the request's session cookie value, or
-    "" when the request carries no session."""
+def issue_csrf_token(binding: str) -> str:
+    """A token bound to `binding` — the caller's session cookie, its anonymous
+    cookie, or "" when the caller carries neither."""
     nonce = secrets.token_hex(16)
-    return f"{nonce}.{_csrf_signature(nonce, session_id)}"
+    return f"{nonce}.{_csrf_signature(nonce, binding)}"
 
 
-def verify_csrf_token(token: str, session_id: str) -> bool:
+def verify_csrf_token(token: str, binding: str) -> bool:
     nonce, _, signature = token.partition(".")
     if not nonce or not signature:
         return False
-    return hmac.compare_digest(signature, _csrf_signature(nonce, session_id))
+    return hmac.compare_digest(signature, _csrf_signature(nonce, binding))
+
+
+CSRF_ANON_COOKIE_NAME = "threebeers_csrf"
+# The request.state key carrying a generated binding from the form page's
+# route logic to the template render: at render time the cookie does not yet
+# exist on the request, and the render and the response cookie must agree.
+CSRF_ANON_STATE_KEY = "csrf_anon_binding"
+# The anonymous binding cookie outlives any realistic form-dwell time; a day
+# bounds how long a harvested binding counts without a session to fall back
+# on. It is read server-side only, so it is HttpOnly like the session cookie.
+CSRF_ANON_MAX_AGE = timedelta(days=1)
+
+
+def csrf_binding(request: Request) -> str:
+    """The string a CSRF token is bound to: the request's session cookie when
+    it carries one, otherwise a binding its form page generated (carried on
+    request.state), otherwise its anonymous cookie, "" when it carries none of
+    those (a caller that never rendered a form)."""
+    session_id = request.cookies.get(SESSION_COOKIE_NAME)
+    if session_id is not None:
+        return session_id
+    generated = getattr(request.state, CSRF_ANON_STATE_KEY, None)
+    if generated is not None:
+        return generated
+    anon = request.cookies.get(CSRF_ANON_COOKIE_NAME)
+    if anon is not None:
+        return anon
+    return ""
+
+
+def anonymous_csrf_binding(request: Request) -> tuple[str, bool]:
+    """The binding the anonymous form pages render their token against, and
+    whether the page must hand it to the visitor as a cookie. A caller that
+    already carries a session or an anonymous cookie keeps it; an anonymous
+    one gets a freshly generated value, stashed on request.state so the
+    render — which runs before the response exists — and the response cookie
+    agree."""
+    session_id = request.cookies.get(SESSION_COOKIE_NAME)
+    anon = request.cookies.get(CSRF_ANON_COOKIE_NAME)
+    if session_id is not None or anon is not None:
+        return csrf_binding(request), False
+    fresh = secrets.token_hex(32)
+    setattr(request.state, CSRF_ANON_STATE_KEY, fresh)
+    return fresh, True
+
+
+def set_anonymous_csrf_cookie(response: Response, binding: str, *, secure: bool) -> None:
+    """Hand the visitor the anonymous binding cookie — the form pages call it
+    only when they generated the binding (an existing cookie needs no set)."""
+    response.set_cookie(
+        CSRF_ANON_COOKIE_NAME,
+        binding,
+        max_age=int(CSRF_ANON_MAX_AGE.total_seconds()),
+        httponly=True,
+        secure=secure,
+        samesite="lax",
+        path="/",
+    )

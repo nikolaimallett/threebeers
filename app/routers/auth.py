@@ -10,10 +10,13 @@ from app.db import get_db
 from app.models import User
 from app.security import (
     SESSION_COOKIE_NAME,
+    anonymous_csrf_binding,
     create_session,
+    csrf_binding,
     destroy_session,
     get_current_user,
     hash_password,
+    set_anonymous_csrf_cookie,
     set_session_cookie,
     verify_csrf_token,
     verify_password,
@@ -80,7 +83,13 @@ def signup_form(request: Request, db: Session = Depends(get_db)):
         return request.app.state.templates.TemplateResponse(
             request, "signup_closed.html", status_code=200
         )
-    return _render_signup(request)
+    # The form's token is bound to this visitor's anonymous binding — the
+    # cookie is handed over with the rendered form.
+    binding, hand_out = anonymous_csrf_binding(request)
+    response = _render_signup(request)
+    if hand_out:
+        set_anonymous_csrf_cookie(response, binding, secure=settings.secure_cookies)
+    return response
 
 
 @router.post("/signup")
@@ -92,7 +101,7 @@ def signup_submit(
     display_name: str = Form(""),
     csrf_token: str = Form(""),
 ):
-    if not verify_csrf_token(csrf_token, request.cookies.get(SESSION_COOKIE_NAME, "")):
+    if not verify_csrf_token(csrf_token, csrf_binding(request)):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
     settings = request.app.state.settings
@@ -151,11 +160,19 @@ def signup_submit(
 def login_form(request: Request, db: Session = Depends(get_db)):
     if get_current_user(request, db) is not None:
         return RedirectResponse("/", status_code=303)
-    return request.app.state.templates.TemplateResponse(
+    # The form's token is bound to this visitor's anonymous binding — the
+    # cookie is handed over with the rendered form.
+    binding, hand_out = anonymous_csrf_binding(request)
+    response = request.app.state.templates.TemplateResponse(
         request,
         "login.html",
         {"next": _safe_next(request.query_params.get("next"))},
     )
+    if hand_out:
+        set_anonymous_csrf_cookie(
+            response, binding, secure=request.app.state.settings.secure_cookies
+        )
+    return response
 
 
 @router.post("/login")
@@ -167,7 +184,7 @@ def login_submit(
     next: str = Form(""),
     csrf_token: str = Form(""),
 ):
-    if not verify_csrf_token(csrf_token, request.cookies.get(SESSION_COOKIE_NAME, "")):
+    if not verify_csrf_token(csrf_token, csrf_binding(request)):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
     settings = request.app.state.settings
@@ -204,7 +221,7 @@ def login_submit(
 
 @router.post("/logout")
 def logout_submit(request: Request, db: Session = Depends(get_db), csrf_token: str = Form("")):
-    if not verify_csrf_token(csrf_token, request.cookies.get(SESSION_COOKIE_NAME, "")):
+    if not verify_csrf_token(csrf_token, csrf_binding(request)):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
     session_id = request.cookies.get(SESSION_COOKIE_NAME)

@@ -423,12 +423,14 @@ Single Dockerfile (python:3.12-slim base):
 - Volume mount: `/data` containing `threebeers.db` and `snapshot/` (generated snapshot cache).
 - Config via env:
   - `THREEBEERS_SECRET_KEY` — signing key for session cookies and CSRF tokens. CSRF tokens are
-    stateless HMAC-SHA256 signatures over the session id and a random nonce, rendered as hidden form
+    stateless HMAC-SHA256 signatures over the binding and a random nonce, rendered as hidden form
     fields and verified on every state-changing request. Each token is bound to the session that
-    asked for it (anonymous forms bind to no session): a token harvested under one login does not
-    verify on another. Keep the key stable across restarts: rotating it invalidates every
-    outstanding token, including the ones in pages the client has cached — writes from those pages
-    answer 400 until the pages are refreshed.
+    asked for it — the anonymous login and signup forms are bound to a per-visitor random cookie
+    (`threebeers_csrf`, set when the form renders) instead of to nothing: a token harvested under
+    one login does not verify on another, and one harvested from an anonymous form cannot force a
+    login or signup on another visitor. Keep the key stable across restarts: rotating it invalidates
+    every outstanding token, including the ones in pages the client has cached — writes from those
+    pages answer 400 until the pages are refreshed.
   - `THREEBEERS_DB_PATH` (optional) — SQLite file path; defaults to `./data/threebeers.db` (the Docker
     compose file sets `/data/threebeers.db`).
   - `THREEBEERS_ADMIN_USER` (optional) — bootstraps the first admin by setting `is_admin`: on

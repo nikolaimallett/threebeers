@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.models import User
 from app.security import (
-    SESSION_COOKIE_NAME,
+    csrf_binding,
     destroy_other_sessions,
     get_current_user,
     hash_password,
@@ -71,7 +71,7 @@ def admin_page(request: Request, db: Session = Depends(get_db), saved: str = "")
 def promote_user(
     request: Request, user_id: str, db: Session = Depends(get_db), csrf_token: str = Form("")
 ):
-    if not verify_csrf_token(csrf_token, request.cookies.get(SESSION_COOKIE_NAME, "")):
+    if not verify_csrf_token(csrf_token, csrf_binding(request)):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
     admin = _admin_or_403(request, db)
@@ -92,7 +92,7 @@ def reset_password(
     new_password: str = Form(""),
     csrf_token: str = Form(""),
 ):
-    if not verify_csrf_token(csrf_token, request.cookies.get(SESSION_COOKIE_NAME, "")):
+    if not verify_csrf_token(csrf_token, csrf_binding(request)):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
     admin = _admin_or_403(request, db)
@@ -129,7 +129,7 @@ def delete_confirm(request: Request, user_id: str, db: Session = Depends(get_db)
 def delete_user(
     request: Request, user_id: str, db: Session = Depends(get_db), csrf_token: str = Form("")
 ):
-    if not verify_csrf_token(csrf_token, request.cookies.get(SESSION_COOKIE_NAME, "")):
+    if not verify_csrf_token(csrf_token, csrf_binding(request)):
         raise HTTPException(status_code=400, detail="CSRF token missing or invalid.")
 
     admin = _admin_or_403(request, db)
